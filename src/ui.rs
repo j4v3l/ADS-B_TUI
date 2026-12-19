@@ -108,7 +108,7 @@ fn render_compact_body(f: &mut Frame, area: Rect, app: &mut App, indices: &[usiz
     render_table(f, area, app, indices);
 }
 
-fn render_radar_body(f: &mut Frame, area: Rect, app: &App, indices: &[usize]) {
+fn render_radar_body(f: &mut Frame, area: Rect, app: &mut App, indices: &[usize]) {
     render_radar(f, area, app, indices);
 }
 
@@ -510,7 +510,7 @@ fn fmt_kbps(value: Option<f64>) -> String {
     }
 }
 
-fn render_radar(f: &mut Frame, area: Rect, app: &App, indices: &[usize]) {
+fn render_radar(f: &mut Frame, area: Rect, app: &mut App, indices: &[usize]) {
     let theme = theme(app.theme_mode);
     let radar_theme = RadarTheme {
         accent: theme.accent,
@@ -526,6 +526,8 @@ fn render_radar(f: &mut Frame, area: Rect, app: &App, indices: &[usize]) {
         renderer: app.radar_renderer,
         blip: app.radar_blip,
     };
+    // Publish the window that is about to be drawn so navigation matches it.
+    app.set_radar_window(radar::window_half_extents(area, settings));
     radar::render(f, area, app, indices, radar_theme, settings);
 }
 

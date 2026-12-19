@@ -44,7 +44,11 @@ pub const DEFAULT_FLAGS_ENABLED: bool = true;
 pub const DEFAULT_FLAG_STYLE: &str = "emoji";
 pub const DEFAULT_DEMO_MODE: bool = false;
 pub const DEFAULT_RADAR_RANGE_NM: f64 = 200.0;
-pub const DEFAULT_RADAR_ASPECT: f64 = 1.0;
+/// `0.0` means "auto": the aspect is derived from the terminal size so a circle
+/// always renders as a circle. Any positive value is a manual Y/X scale factor.
+pub const DEFAULT_RADAR_ASPECT: f64 = 0.0;
+/// Smallest accepted manual aspect ratio.
+pub const MIN_RADAR_ASPECT: f64 = 0.2;
 pub const DEFAULT_RADAR_RENDERER: &str = "canvas";
 pub const DEFAULT_RADAR_LABELS: bool = false;
 pub const DEFAULT_RADAR_BLIP: &str = "dot";
@@ -197,6 +201,17 @@ impl ConfigSpec {
         self.default
             .map(|value| value.to_string_value())
             .unwrap_or_default()
+    }
+}
+
+/// Normalizes the configured radar aspect: `0` (or any non-positive value) selects
+/// the automatic aspect derived from the terminal size, positive values are manual
+/// Y/X scale factors clamped to [`MIN_RADAR_ASPECT`].
+pub fn sanitize_radar_aspect(value: f64) -> f64 {
+    if value > 0.0 {
+        value.max(MIN_RADAR_ASPECT)
+    } else {
+        0.0
     }
 }
 
@@ -849,7 +864,7 @@ pub fn parse_args() -> Result<Config> {
     }
     if let Ok(value) = env::var("ADSB_RADAR_ASPECT") {
         if let Ok(val) = value.parse::<f64>() {
-            config.radar_aspect = val.max(0.2);
+            config.radar_aspect = sanitize_radar_aspect(val);
         }
     }
     if let Ok(value) = env::var("ADSB_RADAR_RENDERER") {
@@ -1125,7 +1140,7 @@ pub fn parse_args() -> Result<Config> {
                 let value = iter
                     .next()
                     .ok_or_else(|| anyhow!("--radar-aspect needs a value"))?;
-                config.radar_aspect = value.parse::<f64>()?.max(0.2);
+                config.radar_aspect = sanitize_radar_aspect(value.parse::<f64>()?);
             }
             "--radar-renderer" => {
                 config.radar_renderer = iter
@@ -1400,7 +1415,7 @@ fn apply_file_config(target: &mut Config, file: FileConfig) {
         target.radar_range_nm = radar_range_nm.max(1.0);
     }
     if let Some(radar_aspect) = file.radar_aspect {
-        target.radar_aspect = radar_aspect.max(0.2);
+        target.radar_aspect = sanitize_radar_aspect(radar_aspect);
     }
     if let Some(radar_renderer) = file.radar_renderer {
         target.radar_renderer = radar_renderer;
@@ -1650,6 +1665,8 @@ fn print_help() {
     println!("Config: --config/ADSB_CONFIG override the config path");
     println!("Config: otherwise reads existing ./adsb-tui.toml, then XDG config");
     println!("Config: default path is $XDG_CONFIG_HOME/ads-b-tui/adsb-tui.toml");
+    println!("Config: radar_aspect = 0 (default) derives the radar aspect from the terminal");
+    println!("        size so circles render as circles; set a ratio to override it manually");
     println!("Data: relative favorites, watchlist, and log paths resolve under XDG data");
     println!("Environment: ADSB_URL overrides the primary URL");
     println!("Environment: ADSB_URLS sets comma-separated fallback URLs");
@@ -2120,5 +2137,26 @@ role_highlight = false
         assert_eq!(cfg.radar_blip, "plane");
         assert!(!cfg.role_enabled);
         assert!(!cfg.role_highlight);
+    }
+
+    #[test]
+    fn radar_aspect_zero_selects_auto_and_is_never_clamped() {
+        assert_eq!(DEFAULT_RADAR_ASPECT, 0.0);
+
+        let mut cfg = base_config();
+        cfg.radar_aspect = DEFAULT_RADAR_ASPECT;
+        apply_file_config(
+            &mut cfg,
+            FileConfig {
+                radar_aspect: Some(0.0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(cfg.radar_aspect, 0.0);
+
+        assert_eq!(sanitize_radar_aspect(0.0), 0.0);
+        assert_eq!(sanitize_radar_aspect(-1.0), 0.0);
+        assert_eq!(sanitize_radar_aspect(0.1), MIN_RADAR_ASPECT);
+        assert_eq!(sanitize_radar_aspect(1.5), 1.5);
     }
 }
