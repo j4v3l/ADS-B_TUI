@@ -15,8 +15,6 @@ use crate::model::{seen_seconds, Aircraft};
 const SWEEP_PERIOD_MS: u64 = 4500;
 const MIN_RANGE_NM: f64 = 1.0;
 const MIN_ASPECT: f64 = 0.2;
-/// Floor for the automatically derived aspect, only hit by absurdly wide panels.
-const MIN_AUTO_ASPECT: f64 = 0.01;
 /// A terminal cell is this many times taller than it is wide (standard monospace font).
 /// Braille dots are 2x4 per cell, which makes a single dot square at this ratio.
 const CELL_ASPECT: f64 = 2.0;
@@ -77,7 +75,7 @@ impl RadarGeometry {
         // inner_w cells horizontally versus inner_h cells vertically, so the
         // isotropic aspect is CELL_ASPECT * inner_h / inner_w.
         let aspect = if inner_w > 0.0 && inner_h > 0.0 {
-            (CELL_ASPECT * inner_h / inner_w).max(MIN_AUTO_ASPECT)
+            CELL_ASPECT * inner_h / inner_w
         } else {
             1.0
         };
@@ -1173,6 +1171,9 @@ mod tests {
             (80.0, 45.0),
             (7.0, 5.0),
             (600.0, 12.0),
+            // Absurdly wide panel: the derived aspect is below any sane floor,
+            // and circles must stay round there too.
+            (1000.0, 4.0),
         ] {
             let range = 200.0;
             let geo = RadarGeometry::resolve(0.0, range, inner_w, inner_h);
