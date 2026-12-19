@@ -387,6 +387,9 @@ pub struct App {
     pub(crate) radar_renderer: RadarRenderer,
     pub(crate) radar_labels: bool,
     pub(crate) radar_blip: RadarBlip,
+    /// Half-extents (nm) of the rectangular window the radar draws, cached on
+    /// every render so directional navigation offers exactly the visible targets.
+    pub(crate) radar_window: Option<(f64, f64)>,
     pub(crate) columns: Vec<ColumnConfig>,
     pub(crate) column_cursor: usize,
     pub(crate) smooth_mode: bool,
@@ -564,10 +567,11 @@ impl App {
             radar_center,
             demo_mode,
             radar_range_nm: radar_range_nm.max(1.0),
-            radar_aspect: radar_aspect.max(0.2),
+            radar_aspect: config::sanitize_radar_aspect(radar_aspect),
             radar_renderer,
             radar_labels,
             radar_blip,
+            radar_window: None,
             columns: {
                 let mut cols = default_columns();
                 if let Some(flag_col) = cols.iter_mut().find(|c| c.id == ColumnId::Flag) {
@@ -747,6 +751,12 @@ impl App {
 
     pub fn radar_center(&self) -> Option<RadarCenter> {
         self.radar_center
+    }
+
+    /// Records the rectangular window the radar just drew (half-extents in nm),
+    /// so directional navigation only offers targets that are actually on screen.
+    pub fn set_radar_window(&mut self, window: (f64, f64)) {
+        self.radar_window = Some(window);
     }
 
     pub fn zoom_radar(&mut self, factor: f64) -> Option<Vec<String>> {
@@ -1458,6 +1468,11 @@ impl App {
         center: RadarCenter,
         range_nm: f64,
     ) -> Vec<RadarNavPoint> {
+        // Navigate inside the window the radar draws: the whole rectangle, corners
+        // included. Before the first render it falls back to a +/-range square.
+        // Coordinates come from `radar`'s projection so navigation sees exactly
+        // what the renderer draws, down to the last bit.
+        let (x_half, y_half) = self.radar_window.unwrap_or((range_nm, range_nm));
         let mut points = Vec::new();
         for (row, idx) in indices.iter().enumerate() {
             let Some(ac) = self.data.aircraft.get(*idx) else {
@@ -1466,13 +1481,13 @@ impl App {
             let (Some(lat), Some(lon)) = (ac.lat, ac.lon) else {
                 continue;
             };
-            let dist = distance_nm(center.lat, center.lon, lat, lon);
-            if dist > range_nm {
-                continue;
-            }
-            let bearing = bearing_deg(center.lat, center.lon, lat, lon).to_radians();
+            let dist = crate::radar::distance_nm(center.lat, center.lon, lat, lon);
+            let bearing = crate::radar::bearing_deg(center.lat, center.lon, lat, lon).to_radians();
             let x = dist * bearing.sin();
             let y = dist * bearing.cos();
+            if x.abs() > x_half || y.abs() > y_half {
+                continue;
+            }
             points.push(RadarNavPoint {
                 row,
                 x,
@@ -2864,23 +2879,6 @@ fn distance_mi(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let a = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
     let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
     r_mi * c
-}
-
-fn distance_nm(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
-    distance_mi(lat1, lon1, lat2, lon2) / 1.15078
-}
-
-fn bearing_deg(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
-    let lat1 = lat1.to_radians();
-    let lat2 = lat2.to_radians();
-    let dlon = (lon2 - lon1).to_radians();
-    let y = dlon.sin() * lat2.cos();
-    let x = lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * dlon.cos();
-    let mut deg = y.atan2(x).to_degrees();
-    if deg < 0.0 {
-        deg += 360.0;
-    }
-    deg
 }
 
 fn offset_center(center: RadarCenter, direction: RadarDirection, distance_nm: f64) -> RadarCenter {
