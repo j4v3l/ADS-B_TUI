@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `radar_aspect` now defaults to `0` (auto): the radar aspect is derived from the terminal size so a circle always renders as a circle, in both the canvas and ASCII renderers. A positive value still forces a manual Y/X scale factor (clamped to 0.2).
+- The radar viewport is now the whole panel rectangle instead of the inscribed range circle: targets beyond `radar_range_nm` are plotted as long as they are on screen (corners included), and the crosshair reaches all four borders.
+- Range rings are scaled to touch the long-axis border of the panel. They stay perfect circles (one nm is identical on both axes) and are cropped by the viewport on the short axis, in both renderers; the sweep follows the same window.
+- Radar arrow navigation offers exactly the targets drawn on screen, instead of only those inside the range circle.
+
 ## [0.2.1] - 2026-06-16
 
 ### Fixed

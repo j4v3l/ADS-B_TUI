@@ -68,8 +68,8 @@ allow_http = true
 | `flag_style` | string | "emoji" | Flag style ("emoji", "text", "none") |
 | `demo_mode` | boolean | false | Hide location values (distance/bearing/site alt, aircraft lat/lon, trail coords) |
 | `trail_len` | number | 6 | Length of aircraft trail lines |
-| `radar_range_nm` | number | 200.0 | Radar max range in nautical miles |
-| `radar_aspect` | number | 1.0 | Radar Y-axis scale factor for aspect compensation |
+| `radar_range_nm` | number | 200.0 | Radar range in nautical miles: scales the rings, the zoom keys and the feed window. The radar always draws its whole rectangular viewport, so targets beyond this range stay visible while they are on screen |
+| `radar_aspect` | number | 0 | Radar Y/X scale factor; 0 (default) derives the aspect from the terminal size so circles render as circles, a positive value overrides it manually |
 | `radar_renderer` | string | "canvas" | Radar renderer ("canvas", "ascii") |
 | `radar_labels` | boolean | false | Show labels above radar blips (full radar layout) |
 | `radar_blip` | string | "dot" | Blip style ("dot", "block", "plane") |

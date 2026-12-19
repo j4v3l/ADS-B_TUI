@@ -387,6 +387,9 @@ pub struct App {
     pub(crate) radar_renderer: RadarRenderer,
     pub(crate) radar_labels: bool,
     pub(crate) radar_blip: RadarBlip,
+    /// Half-extents (nm) of the rectangular window the radar draws, cached on
+    /// every render so directional navigation offers exactly the visible targets.
+    pub(crate) radar_window: Option<(f64, f64)>,
     pub(crate) columns: Vec<ColumnConfig>,
     pub(crate) column_cursor: usize,
     pub(crate) smooth_mode: bool,
@@ -564,10 +567,11 @@ impl App {
             radar_center,
             demo_mode,
             radar_range_nm: radar_range_nm.max(1.0),
-            radar_aspect: radar_aspect.max(0.2),
+            radar_aspect: config::sanitize_radar_aspect(radar_aspect),
             radar_renderer,
             radar_labels,
             radar_blip,
+            radar_window: None,
             columns: {
                 let mut cols = default_columns();
                 if let Some(flag_col) = cols.iter_mut().find(|c| c.id == ColumnId::Flag) {
@@ -747,6 +751,12 @@ impl App {
 
     pub fn radar_center(&self) -> Option<RadarCenter> {
         self.radar_center
+    }
+
+    /// Records the rectangular window the radar just drew (half-extents in nm),
+    /// so directional navigation only offers targets that are actually on screen.
+    pub fn set_radar_window(&mut self, window: (f64, f64)) {
+        self.radar_window = Some(window);
     }
 
     pub fn zoom_radar(&mut self, factor: f64) -> Option<Vec<String>> {
@@ -1458,6 +1468,9 @@ impl App {
         center: RadarCenter,
         range_nm: f64,
     ) -> Vec<RadarNavPoint> {
+        // Navigate inside the window the radar draws: the whole rectangle, corners
+        // included. Before the first render it falls back to a +/-range square.
+        let (x_half, y_half) = self.radar_window.unwrap_or((range_nm, range_nm));
         let mut points = Vec::new();
         for (row, idx) in indices.iter().enumerate() {
             let Some(ac) = self.data.aircraft.get(*idx) else {
@@ -1467,12 +1480,12 @@ impl App {
                 continue;
             };
             let dist = distance_nm(center.lat, center.lon, lat, lon);
-            if dist > range_nm {
-                continue;
-            }
             let bearing = bearing_deg(center.lat, center.lon, lat, lon).to_radians();
             let x = dist * bearing.sin();
             let y = dist * bearing.cos();
+            if x.abs() > x_half || y.abs() > y_half {
+                continue;
+            }
             points.push(RadarNavPoint {
                 row,
                 x,
