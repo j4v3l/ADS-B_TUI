@@ -1470,6 +1470,8 @@ impl App {
     ) -> Vec<RadarNavPoint> {
         // Navigate inside the window the radar draws: the whole rectangle, corners
         // included. Before the first render it falls back to a +/-range square.
+        // Coordinates come from `radar`'s projection so navigation sees exactly
+        // what the renderer draws, down to the last bit.
         let (x_half, y_half) = self.radar_window.unwrap_or((range_nm, range_nm));
         let mut points = Vec::new();
         for (row, idx) in indices.iter().enumerate() {
@@ -1479,8 +1481,8 @@ impl App {
             let (Some(lat), Some(lon)) = (ac.lat, ac.lon) else {
                 continue;
             };
-            let dist = distance_nm(center.lat, center.lon, lat, lon);
-            let bearing = bearing_deg(center.lat, center.lon, lat, lon).to_radians();
+            let dist = crate::radar::distance_nm(center.lat, center.lon, lat, lon);
+            let bearing = crate::radar::bearing_deg(center.lat, center.lon, lat, lon).to_radians();
             let x = dist * bearing.sin();
             let y = dist * bearing.cos();
             if x.abs() > x_half || y.abs() > y_half {
@@ -2877,23 +2879,6 @@ fn distance_mi(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let a = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
     let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
     r_mi * c
-}
-
-fn distance_nm(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
-    distance_mi(lat1, lon1, lat2, lon2) / 1.15078
-}
-
-fn bearing_deg(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
-    let lat1 = lat1.to_radians();
-    let lat2 = lat2.to_radians();
-    let dlon = (lon2 - lon1).to_radians();
-    let y = dlon.sin() * lat2.cos();
-    let x = lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * dlon.cos();
-    let mut deg = y.atan2(x).to_degrees();
-    if deg < 0.0 {
-        deg += 360.0;
-    }
-    deg
 }
 
 fn offset_center(center: RadarCenter, direction: RadarDirection, distance_nm: f64) -> RadarCenter {

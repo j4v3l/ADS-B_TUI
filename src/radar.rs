@@ -813,7 +813,7 @@ fn sweep_angle(period_ms: u64) -> f64 {
     sweep_pos * std::f64::consts::TAU
 }
 
-fn distance_nm(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+pub(crate) fn distance_nm(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let dlat = (lat2 - lat1).to_radians();
     let dlon = (lon2 - lon1).to_radians();
     let lat1 = lat1.to_radians();
@@ -822,7 +822,7 @@ fn distance_nm(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     2.0 * a.sqrt().asin() * 3440.065
 }
 
-fn bearing_deg(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+pub(crate) fn bearing_deg(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let lat1 = lat1.to_radians();
     let lat2 = lat2.to_radians();
     let dlon = (lon2 - lon1).to_radians();
