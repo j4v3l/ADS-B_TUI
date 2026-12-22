@@ -1232,7 +1232,9 @@ fn render_config_menu(f: &mut Frame, area: Rect, app: &App) {
             )));
         }
     }
-    let save_hint = if app.config_dirty {
+    let save_hint = if app.config_editing {
+        "Ctrl+S save"
+    } else if app.config_dirty {
         "auto-save on close"
     } else {
         "w save"

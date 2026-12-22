@@ -3600,6 +3600,90 @@ mod tests {
     }
 
     #[test]
+    fn config_handles_windows_press_release_pairs_and_saves_edits() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        let path = write_temp_config("refresh_secs = 5\n");
+        let mut app = make_app(false, false);
+        app.config_path = path.clone();
+        let send = |app: &mut App, code, modifiers, kind| {
+            let key = KeyEvent::new_with_kind(code, modifiers, kind);
+            assert!(!crate::runtime::handle_key(app, key, &[], &None, None));
+        };
+        let tap = |app: &mut App, code| {
+            send(app, code, KeyModifiers::NONE, KeyEventKind::Press);
+            send(app, code, KeyModifiers::NONE, KeyEventKind::Release);
+        };
+        tap(&mut app, KeyCode::Char('C'));
+        let item = |app: &App, key| app.config_items.iter().position(|i| i.key == key).unwrap();
+        app.config_cursor = item(&app, "refresh_secs");
+        tap(&mut app, KeyCode::Enter);
+        send(
+            &mut app,
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+        );
+        assert!(app.config_editing);
+        tap(&mut app, KeyCode::Backspace);
+        tap(&mut app, KeyCode::Char('3'));
+        assert_eq!(app.config_edit, "3");
+        tap(&mut app, KeyCode::Enter);
+        assert!(!app.config_editing);
+        tap(&mut app, KeyCode::Enter);
+        tap(&mut app, KeyCode::Char('7'));
+        tap(&mut app, KeyCode::Esc);
+        assert_eq!(app.input_mode, InputMode::Config);
+        assert_eq!(app.config_items[app.config_cursor].value, "3");
+
+        app.config_cursor = item(&app, "url");
+        tap(&mut app, KeyCode::Enter);
+        send(
+            &mut app,
+            KeyCode::Char('u'),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Press,
+        );
+        let url = "https://www.example.test/Source";
+        for ch in url.chars() {
+            tap(&mut app, KeyCode::Char(ch));
+        }
+        assert_eq!(app.config_edit, url);
+        assert!(app.config_editing);
+        send(
+            &mut app,
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Press,
+        );
+        assert!(!app.config_dirty);
+        tap(&mut app, KeyCode::Esc);
+        tap(&mut app, KeyCode::Char('C'));
+        assert_eq!(app.config_items[item(&app, "url")].value, url);
+        assert_eq!(app.config_items[item(&app, "refresh_secs")].value, "3");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn repeat_keys_navigate_and_type_without_repeating_commands() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        let mut app = make_app(false, false);
+        let repeat = |app: &mut App, code| {
+            let key = KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat);
+            assert!(!crate::runtime::handle_key(app, key, &[], &None, None));
+        };
+        repeat(&mut app, KeyCode::Char('q'));
+        assert_eq!(app.input_mode, InputMode::Normal);
+        app.open_help();
+        repeat(&mut app, KeyCode::Down);
+        assert_eq!(app.help_scroll, 1);
+        app.start_filter();
+        repeat(&mut app, KeyCode::Char('q'));
+        assert_eq!(app.filter_edit, "q");
+        repeat(&mut app, KeyCode::Backspace);
+        assert!(app.filter_edit.is_empty());
+    }
+
+    #[test]
     fn load_config_items_merges_defaults() {
         let path =
             write_temp_config("refresh_secs = 5\nrole_enabled = false\nunknown_key = \"abc\"\n");
