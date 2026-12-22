@@ -12,7 +12,7 @@ use crate::app::{
 };
 use crate::graph::{self, GraphTheme};
 use crate::model::seen_seconds;
-use crate::radar::{self, RadarSettings, RadarTheme};
+use crate::radar::{self, RadarTheme};
 
 struct Theme {
     accent: Color,
@@ -108,7 +108,7 @@ fn render_compact_body(f: &mut Frame, area: Rect, app: &mut App, indices: &[usiz
     render_table(f, area, app, indices);
 }
 
-fn render_radar_body(f: &mut Frame, area: Rect, app: &App, indices: &[usize]) {
+fn render_radar_body(f: &mut Frame, area: Rect, app: &mut App, indices: &[usize]) {
     render_radar(f, area, app, indices);
 }
 
@@ -510,7 +510,7 @@ fn fmt_kbps(value: Option<f64>) -> String {
     }
 }
 
-fn render_radar(f: &mut Frame, area: Rect, app: &App, indices: &[usize]) {
+fn render_radar(f: &mut Frame, area: Rect, app: &mut App, indices: &[usize]) {
     let theme = theme(app.theme_mode);
     let radar_theme = RadarTheme {
         accent: theme.accent,
@@ -520,13 +520,8 @@ fn render_radar(f: &mut Frame, area: Rect, app: &App, indices: &[usize]) {
         highlight: theme.highlight_bg,
         panel_bg: theme.panel_bg,
     };
-    let settings = RadarSettings {
-        range_nm: app.radar_range_nm,
-        aspect: app.radar_aspect,
-        renderer: app.radar_renderer,
-        blip: app.radar_blip,
-    };
-    radar::render(f, area, app, indices, radar_theme, settings);
+    app.radar_area = area;
+    radar::render(f, area, app, indices, radar_theme);
 }
 
 fn render_table(f: &mut Frame, area: Rect, app: &mut App, indices: &[usize]) {
@@ -1533,6 +1528,7 @@ fn legend_items() -> Vec<&'static str> {
         "  * / o    ASCII fallback current/trail",
         "  F / f    ASCII favorite current/trail",
         "  X        Selected target (radar view)",
+        "  Rings    25%, 50%, 75%, 100% of range",
         "  Arrows   Select nearest target in radar view",
         "  +/-      Zoom radar range; Shift+arrows pan",
     ]

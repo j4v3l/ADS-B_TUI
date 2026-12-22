@@ -116,6 +116,7 @@ trail_len = 6
 # Radar layout options
 layout = "full" # full, compact, radar
 radar_range_nm = 200.0
+radar_aspect = 0 # 0 = auto, derived from the terminal size so circles stay round
 radar_renderer = "canvas"
 radar_labels = false
 radar_blip = "block"
@@ -157,8 +158,8 @@ Relative paths for `favorites_file`, `watchlist_file`, and `log_file` are stored
 | `trail_len` | Aircraft trail length | 6 |
 | `layout` | UI layout mode ("full", "compact", "radar") | "full" |
 | `theme` | Color theme ("default", "color", "amber", "ocean", "matrix", "mono") | "default" |
-| `radar_range_nm` | Radar max range in nautical miles | 200.0 |
-| `radar_aspect` | Radar Y-axis scale factor | 1.0 |
+| `radar_range_nm` | Outer ring and point-feed radius in nautical miles. The full panel can show aircraft beyond the ring. | 200.0 |
+| `radar_aspect` | Radar Y-axis scale factor (0 = auto, derived from the terminal size) | 0 |
 | `radar_renderer` | Radar renderer ("canvas", "ascii") | "canvas" |
 | `radar_labels` | Show labels above radar blips (full radar layout) | false |
 | `radar_blip` | Blip style ("dot", "block", "plane") | "dot" |
@@ -185,7 +186,7 @@ Relative paths for `favorites_file`, `watchlist_file`, and `log_file` are stored
 | `b` | Toggle radar labels |
 | `+` / `-` | Zoom radar/feed range |
 | `Shift` + `↑/↓/←/→` | Pan radar/feed center |
-| `↑/↓/←/→` in radar view | Select nearest aircraft in that direction |
+| `↑/↓/←/→` in radar view | Select nearest plotted aircraft in that direction |
 | `m` | Columns menu |
 | `w` | Watchlist |
 | `t` | Toggle theme |
