@@ -113,7 +113,7 @@ pub fn run_app(
             match event::read()? {
                 Event::Key(key) => {
                     #[cfg(windows)]
-                    let key = keyboard.normalize(&app, key);
+                    let key = keyboard.normalize(&app, key, std::time::Instant::now());
                     if handle_key(&mut app, key, &indices, &feed_updates, lookup.as_ref()) {
                         return Ok(());
                     }
@@ -172,31 +172,41 @@ fn editing_text(app: &App) -> bool {
 #[derive(Default)]
 pub(crate) struct WindowsTextInput {
     down: std::collections::HashSet<char>,
-    last_key_up: Option<char>,
+    last_key_up: Option<(char, std::time::Instant)>,
 }
 
 #[cfg(any(windows, test))]
 impl WindowsTextInput {
-    pub(crate) fn normalize(&mut self, app: &App, key: KeyEvent) -> KeyEvent {
+    pub(crate) fn normalize(
+        &mut self,
+        app: &App,
+        key: KeyEvent,
+        now: std::time::Instant,
+    ) -> KeyEvent {
         let KeyCode::Char(ch) = key.code else {
             self.last_key_up = None;
             return key;
         };
         let id = ch.to_ascii_lowercase();
+        // Alt+numpad keystrokes are hidden by Crossterm. Only suppress an
+        // immediate duplicate, so a later Alt code can repeat the same letter.
+        let duplicate = self.last_key_up.is_some_and(|(previous, time)| {
+            previous == id && now.saturating_duration_since(time) < Duration::from_millis(30)
+        });
         match key.kind {
             KeyEventKind::Press | KeyEventKind::Repeat => {
                 self.last_key_up = None;
                 self.down.insert(id);
             }
-            KeyEventKind::Release if self.down.remove(&id) => self.last_key_up = Some(id),
+            KeyEventKind::Release if self.down.remove(&id) => self.last_key_up = Some((id, now)),
             // Releasing Shift before punctuation can change the reported character.
             KeyEventKind::Release if self.down.len() == 1 => {
                 self.down.clear();
-                self.last_key_up = Some(id);
+                self.last_key_up = Some((id, now));
             }
             KeyEventKind::Release
                 if self.down.is_empty()
-                    && self.last_key_up != Some(id)
+                    && !duplicate
                     && editing_text(app)
                     && !ch.is_control()
                     && !key.modifiers.contains(KeyModifiers::CONTROL) =>

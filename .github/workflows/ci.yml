@@ -252,14 +252,15 @@ jobs:
             exit 1
           fi
 
-          previous="$(git describe --tags --match 'v[0-9]*' --abbrev=0 "$GITHUB_SHA^")"
           {
             cat <<'INSTALL'
           ### Installation
           Download the archive for your platform and compare its SHA-256 digest with `SHA256SUMS`. Extract it and run `./adsb-tui` on Linux or macOS, or `.\adsb-tui.exe` in Windows PowerShell.
           INSTALL
-            echo
-            echo "[Full changelog](https://github.com/$GITHUB_REPOSITORY/compare/$previous...$TAG)"
+            if previous="$(git describe --first-parent --tags --match 'v[0-9]*' --abbrev=0 "$GITHUB_SHA^" 2>/dev/null)"; then
+              echo
+              echo "[Full changelog](https://github.com/$GITHUB_REPOSITORY/compare/$previous...$TAG)"
+            fi
           } >> release-notes.md
 
       - name: Create GitHub release
