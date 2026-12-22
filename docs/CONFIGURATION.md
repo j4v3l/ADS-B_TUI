@@ -11,7 +11,12 @@ ADS-B TUI looks for configuration in the following locations (in order of priori
 3. Existing `adsb-tui.toml` in the current working directory, for compatibility with older installs
 4. `$XDG_CONFIG_HOME/ads-b-tui/adsb-tui.toml`
 5. `$HOME/.config/ads-b-tui/adsb-tui.toml` when `XDG_CONFIG_HOME` is unset
-6. Default values (built into the application)
+6. `./.config/ads-b-tui/adsb-tui.toml` when neither environment variable is set, which can happen on Windows
+7. Default values (built into the application)
+
+### Editing in the terminal
+
+Press `C` to open the editor. Use the arrow keys to select a field and Enter to edit it. Ctrl+U clears the current value. Enter applies your changes and Esc cancels the edit. Press Ctrl+S to save while editing, or `w` or `S` from the settings list. Closing the list with Esc also saves pending changes. Restart the application to apply the saved configuration.
 
 ## Basic Configuration
 
@@ -68,8 +73,8 @@ allow_http = true
 | `flag_style` | string | "emoji" | Flag style ("emoji", "text", "none") |
 | `demo_mode` | boolean | false | Hide location values (distance/bearing/site alt, aircraft lat/lon, trail coords) |
 | `trail_len` | number | 6 | Length of aircraft trail lines |
-| `radar_range_nm` | number | 200.0 | Radar max range in nautical miles |
-| `radar_aspect` | number | 1.0 | Radar Y-axis scale factor for aspect compensation |
+| `radar_range_nm` | number | 200.0 | Outer ring and point-feed radius in nautical miles, adjusted with `+` and `-` |
+| `radar_aspect` | number | 0 | Automatic scaling at 0. Positive values set the Y/X scale manually, with a minimum of 0.2. |
 | `radar_renderer` | string | "canvas" | Radar renderer ("canvas", "ascii") |
 | `radar_labels` | boolean | false | Show labels above radar blips (full radar layout) |
 | `radar_blip` | string | "dot" | Blip style ("dot", "block", "plane") |
@@ -79,6 +84,14 @@ allow_http = true
 | `track_arrows` | boolean | true | Show track direction arrows |
 | `role_enabled` | boolean | true | Enable role classification and role display in details |
 | `role_highlight` | boolean | true | Highlight rows for classified roles (requires `role_enabled`) |
+
+#### Radar scale and coverage
+
+Automatic scaling assumes terminal cells are twice as tall as they are wide. The canvas rings mark 25%, 50%, 75% and 100% of the active range. At 200 nm, the rings stay at 50, 100, 150 and 200 nm as you resize the terminal. ASCII mode uses the same area without drawing rings.
+
+Both renderers show aircraft anywhere in the panel, including corners beyond the outer ring. Arrow keys select aircraft within that rectangle. Resizing does not expand the radius requested from point feeds, so some feeds may have no aircraft outside the ring.
+
+If your saved config includes `radar_aspect = 1.0`, set it to `0` or remove the setting to use automatic scaling. The same option is available as `--radar-aspect` and `ADSB_RADAR_ASPECT`.
 
 ### Route Settings
 

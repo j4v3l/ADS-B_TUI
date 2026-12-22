@@ -387,6 +387,8 @@ pub struct App {
     pub(crate) radar_renderer: RadarRenderer,
     pub(crate) radar_labels: bool,
     pub(crate) radar_blip: RadarBlip,
+    /// Remember the panel size so navigation can use the current zoom level.
+    pub(crate) radar_area: Rect,
     pub(crate) columns: Vec<ColumnConfig>,
     pub(crate) column_cursor: usize,
     pub(crate) smooth_mode: bool,
@@ -564,10 +566,11 @@ impl App {
             radar_center,
             demo_mode,
             radar_range_nm: radar_range_nm.max(1.0),
-            radar_aspect: radar_aspect.max(0.2),
+            radar_aspect: config::sanitize_radar_aspect(radar_aspect),
             radar_renderer,
             radar_labels,
             radar_blip,
+            radar_area: Rect::default(),
             columns: {
                 let mut cols = default_columns();
                 if let Some(flag_col) = cols.iter_mut().find(|c| c.id == ColumnId::Flag) {
@@ -743,10 +746,6 @@ impl App {
             "radar labels -> {}",
             if self.radar_labels { "on" } else { "off" }
         );
-    }
-
-    pub fn radar_center(&self) -> Option<RadarCenter> {
-        self.radar_center
     }
 
     pub fn zoom_radar(&mut self, factor: f64) -> Option<Vec<String>> {
@@ -1304,11 +1303,10 @@ impl App {
     }
 
     pub fn select_radar_direction(&mut self, indices: &[usize], direction: RadarDirection) -> bool {
-        let Some(center) = self.radar_navigation_center(indices) else {
+        let Some(center) = self.radar_center_for(indices) else {
             return false;
         };
-        let range_nm = self.radar_range_nm.max(1.0);
-        let candidates = self.radar_navigation_points(indices, center, range_nm);
+        let candidates = self.radar_navigation_points(indices, center);
         if candidates.is_empty() {
             return false;
         }
@@ -1418,7 +1416,7 @@ impl App {
         self.radar_center
     }
 
-    fn radar_navigation_center(&self, indices: &[usize]) -> Option<RadarCenter> {
+    pub(crate) fn radar_center_for(&self, indices: &[usize]) -> Option<RadarCenter> {
         self.radar_center
             .or_else(|| self.aircraft_centroid_for(indices))
     }
@@ -1456,8 +1454,8 @@ impl App {
         &self,
         indices: &[usize],
         center: RadarCenter,
-        range_nm: f64,
     ) -> Vec<RadarNavPoint> {
+        let geometry = crate::radar::RadarGeometry::for_area(self, self.radar_area);
         let mut points = Vec::new();
         for (row, idx) in indices.iter().enumerate() {
             let Some(ac) = self.data.aircraft.get(*idx) else {
@@ -1466,13 +1464,9 @@ impl App {
             let (Some(lat), Some(lon)) = (ac.lat, ac.lon) else {
                 continue;
             };
-            let dist = distance_nm(center.lat, center.lon, lat, lon);
-            if dist > range_nm {
+            let Some((x, y)) = geometry.project(center, lat, lon).position else {
                 continue;
-            }
-            let bearing = bearing_deg(center.lat, center.lon, lat, lon).to_radians();
-            let x = dist * bearing.sin();
-            let y = dist * bearing.cos();
+            };
             points.push(RadarNavPoint {
                 row,
                 x,
@@ -2866,23 +2860,6 @@ fn distance_mi(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     r_mi * c
 }
 
-fn distance_nm(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
-    distance_mi(lat1, lon1, lat2, lon2) / 1.15078
-}
-
-fn bearing_deg(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
-    let lat1 = lat1.to_radians();
-    let lat2 = lat2.to_radians();
-    let dlon = (lon2 - lon1).to_radians();
-    let y = dlon.sin() * lat2.cos();
-    let x = lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * dlon.cos();
-    let mut deg = y.atan2(x).to_degrees();
-    if deg < 0.0 {
-        deg += 360.0;
-    }
-    deg
-}
-
 fn offset_center(center: RadarCenter, direction: RadarDirection, distance_nm: f64) -> RadarCenter {
     let lat_step = distance_nm / 60.0;
     let lon_step = longitude_step(center.lat, distance_nm);
@@ -3156,8 +3133,8 @@ fn load_config_items(path: &PathBuf) -> Vec<ConfigItem> {
             let value = toml_value_to_string(value).unwrap_or_else(|| value.to_string());
             if let Some(idx) = index.get(key) {
                 if let Some(item) = items.get_mut(*idx) {
+                    // A whole-number TOML value can belong to a fractional setting.
                     item.value = value;
-                    item.kind = kind;
                 }
             } else {
                 extras.push(ConfigItem {
@@ -3597,6 +3574,168 @@ mod tests {
         path.push(format!("adsb-tui-test-{nanos}.toml"));
         std::fs::write(&path, contents).expect("write temp config");
         path
+    }
+
+    #[test]
+    fn config_handles_windows_press_release_pairs_and_saves_edits() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        let path = write_temp_config("refresh_secs = 5\n");
+        let mut app = make_app(false, false);
+        app.config_path = path.clone();
+        let send = |app: &mut App, code, modifiers, kind| {
+            let key = KeyEvent::new_with_kind(code, modifiers, kind);
+            assert!(!crate::runtime::handle_key(app, key, &[], &None, None));
+        };
+        let tap = |app: &mut App, code| {
+            send(app, code, KeyModifiers::NONE, KeyEventKind::Press);
+            send(app, code, KeyModifiers::NONE, KeyEventKind::Release);
+        };
+        tap(&mut app, KeyCode::Char('C'));
+        let item = |app: &App, key| app.config_items.iter().position(|i| i.key == key).unwrap();
+        app.config_cursor = item(&app, "refresh_secs");
+        tap(&mut app, KeyCode::Enter);
+        send(
+            &mut app,
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+        );
+        assert!(app.config_editing);
+        tap(&mut app, KeyCode::Backspace);
+        tap(&mut app, KeyCode::Char('3'));
+        assert_eq!(app.config_edit, "3");
+        tap(&mut app, KeyCode::Enter);
+        assert!(!app.config_editing);
+        tap(&mut app, KeyCode::Enter);
+        tap(&mut app, KeyCode::Char('7'));
+        tap(&mut app, KeyCode::Esc);
+        assert_eq!(app.input_mode, InputMode::Config);
+        assert_eq!(app.config_items[app.config_cursor].value, "3");
+
+        app.config_cursor = item(&app, "url");
+        tap(&mut app, KeyCode::Enter);
+        send(
+            &mut app,
+            KeyCode::Char('u'),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Press,
+        );
+        let url = "https://www.example.test/Source";
+        for ch in url.chars() {
+            tap(&mut app, KeyCode::Char(ch));
+        }
+        assert_eq!(app.config_edit, url);
+        assert!(app.config_editing);
+        send(
+            &mut app,
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Press,
+        );
+        assert!(!app.config_dirty);
+        tap(&mut app, KeyCode::Esc);
+        tap(&mut app, KeyCode::Char('C'));
+        assert_eq!(app.config_items[item(&app, "url")].value, url);
+        assert_eq!(app.config_items[item(&app, "refresh_secs")].value, "3");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn config_can_change_integer_auto_aspect_to_fractional_manual_scale() {
+        let path = write_temp_config("radar_aspect = 0\n");
+        let mut app = make_app(false, false);
+        app.config_path = path.clone();
+        app.open_config();
+        app.config_cursor = app
+            .config_items
+            .iter()
+            .position(|i| i.key == "radar_aspect")
+            .unwrap();
+        app.start_config_edit();
+        assert_eq!(app.config_edit, "0");
+        app.config_edit = "1.5".to_string();
+        assert!(app.save_config());
+        let saved = std::fs::read_to_string(&path)
+            .unwrap()
+            .parse::<toml::Table>()
+            .unwrap();
+        assert_eq!(saved["radar_aspect"].as_float(), Some(1.5));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn windows_alt_codes_insert_text_without_replaying_shortcuts_or_releases() {
+        use crossterm::event::{
+            KeyCode, KeyEvent,
+            KeyEventKind::{Press, Release},
+            KeyModifiers,
+        };
+        let mut app = make_app(false, false);
+        let mut keyboard = crate::runtime::WindowsTextInput::default();
+        let now = std::time::Instant::now();
+        let mut send = |app: &mut App, ch, kind| {
+            let event = KeyEvent::new_with_kind(KeyCode::Char(ch), KeyModifiers::NONE, kind);
+            let key = keyboard.normalize(app, event, now);
+            assert!(!crate::runtime::handle_key(app, key, &[], &None, None));
+        };
+        send(&mut app, 'q', Release);
+        assert_eq!(app.input_mode, InputMode::Normal);
+        send(&mut app, '/', Press);
+        send(&mut app, '/', Release);
+        send(&mut app, 'A', Press);
+        send(&mut app, 'a', Release);
+        send(&mut app, 'a', Release);
+        send(&mut app, 'é', Release);
+        assert_eq!(app.filter_edit, "Aé");
+        app.open_lookup();
+        send(&mut app, 'é', Release);
+        assert_eq!(app.lookup_input, "é");
+        app.input_mode = InputMode::Config;
+        app.config_editing = true;
+        send(&mut app, 'é', Press);
+        send(&mut app, 'é', Release);
+        send(&mut app, 'ß', Release);
+        assert_eq!(app.config_edit, "éß");
+    }
+
+    #[test]
+    fn windows_alt_code_can_repeat_the_previous_character() {
+        use crossterm::event::{
+            KeyCode, KeyEvent,
+            KeyEventKind::{Press, Release},
+            KeyModifiers,
+        };
+        let mut app = make_app(false, false);
+        app.start_filter();
+        let mut keyboard = crate::runtime::WindowsTextInput::default();
+        let start = std::time::Instant::now();
+        // Ordinary 'a', immediate duplicate key-up, then Alt+0097.
+        for (kind, ms) in [(Press, 0), (Release, 40), (Release, 42), (Release, 650)] {
+            let event = KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, kind);
+            let key = keyboard.normalize(&app, event, start + Duration::from_millis(ms));
+            assert!(!crate::runtime::handle_key(&mut app, key, &[], &None, None));
+            assert_eq!(app.filter_edit, if ms < 650 { "a" } else { "aa" });
+        }
+    }
+
+    #[test]
+    fn repeat_keys_navigate_and_type_without_repeating_commands() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        let mut app = make_app(false, false);
+        let repeat = |app: &mut App, code| {
+            let key = KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat);
+            assert!(!crate::runtime::handle_key(app, key, &[], &None, None));
+        };
+        repeat(&mut app, KeyCode::Char('q'));
+        assert_eq!(app.input_mode, InputMode::Normal);
+        app.open_help();
+        repeat(&mut app, KeyCode::Down);
+        assert_eq!(app.help_scroll, 1);
+        app.start_filter();
+        repeat(&mut app, KeyCode::Char('q'));
+        assert_eq!(app.filter_edit, "q");
+        repeat(&mut app, KeyCode::Backspace);
+        assert!(app.filter_edit.is_empty());
     }
 
     #[test]

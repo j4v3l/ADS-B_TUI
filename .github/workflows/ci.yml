@@ -24,51 +24,49 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: macos-latest
             target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
           components: rustfmt, clippy
 
       - name: Cache dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Run clippy
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Run tests (all targets)
-        run: cargo test --all-targets --verbose
-
-      - name: Build release
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo test --locked --all-targets
 
   security-audit:
     name: Security Audit
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install cargo-audit
-        run: cargo install cargo-audit
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-audit
 
       - name: Run security audit
         run: cargo audit
 
   build-release:
     name: Build Release Binaries
-    needs: [test, security-audit]
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -82,38 +80,60 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             name: macos-arm64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            name: windows-x64
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Cache dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
 
       - name: Package binary (Unix)
         if: matrix.os != 'windows-latest'
         run: |
           cd target/${{ matrix.target }}/release
           tar czf ../../../adsb-tui-${{ matrix.name }}.tar.gz adsb-tui
+          test "$(tar tzf ../../../adsb-tui-${{ matrix.name }}.tar.gz)" = adsb-tui
+
+      - name: Package and smoke-test binary (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $archive = "adsb-tui-${{ matrix.name }}.zip"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/adsb-tui.exe" -DestinationPath $archive
+          Expand-Archive -Path $archive -DestinationPath smoke
+          ./smoke/adsb-tui.exe --help
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: adsb-tui-${{ matrix.name }}
-          path: adsb-tui-${{ matrix.name }}.tar.gz
+          path: adsb-tui-${{ matrix.name }}.*
+          if-no-files-found: error
+          compression-level: 0
 
   release:
     name: Publish GitHub Release
-    needs: build-release
+    needs: [test, security-audit, build-release]
     runs-on: ubuntu-latest
+    env:
+      ARCHIVES: |
+        adsb-tui-linux-x64.tar.gz
+        adsb-tui-macos-arm64.tar.gz
+        adsb-tui-macos-x64.tar.gz
+        adsb-tui-windows-x64.zip
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
@@ -121,12 +141,14 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: stable
 
       - name: Resolve release version
         id: version
@@ -144,9 +166,7 @@ jobs:
           fi
 
           tag="v${version}"
-          echo "package_name=$package_name" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\ntag=%s\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
           echo "Resolved $package_name $version ($tag)"
 
       - name: Check release state
@@ -163,11 +183,25 @@ jobs:
             exit 1
           fi
 
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          tag_commit="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" || true)"
+          if release="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets)"; then
+            # Later main commits can still carry the last published version.
+            if ! git rev-list --first-parent "$GITHUB_SHA" | grep -Fx "$tag_commit" >/dev/null ||
+               ! git show "$tag_commit:Cargo.toml" | grep -Fx "version = \"$VERSION\"" >/dev/null; then
+              echo "::error::Tag $TAG does not identify a main commit for version $VERSION"
+              exit 1
+            fi
+            if ! jq -e --arg archives "$ARCHIVES" '
+              (($archives | split("\n") | map(select(length > 0))) + ["SHA256SUMS"]) as $required |
+              [.assets[] | select(.state == "uploaded" and .size > 0) | .name] as $uploaded |
+              (.isDraft == false and .isPrerelease == false and ($required - $uploaded == []))
+            ' <<<"$release" >/dev/null; then
+              echo "::error::Release $TAG is incomplete. Check its publication status, archives and SHA256SUMS before retrying."
+              exit 1
+            fi
             echo "release_exists=true" >> "$GITHUB_OUTPUT"
-            echo "Release $TAG already exists; skipping publish."
+            echo "Release $TAG is already published with all required assets."
           else
-            tag_commit="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" || true)"
             if [ -n "$tag_commit" ] && [ "$tag_commit" != "$GITHUB_SHA" ]; then
               echo "::error::Tag $TAG points at $tag_commit, not this main commit $GITHUB_SHA"
               exit 1
@@ -179,26 +213,25 @@ jobs:
 
       - name: Download all artifacts
         if: steps.release-state.outputs.release_exists != 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
+          merge-multiple: true
 
       - name: Validate release artifacts
         if: steps.release-state.outputs.release_exists != 'true'
         run: |
           set -euo pipefail
 
-          printf '%s\n' \
-            artifacts/adsb-tui-linux-x64/adsb-tui-linux-x64.tar.gz \
-            artifacts/adsb-tui-macos-arm64/adsb-tui-macos-arm64.tar.gz \
-            artifacts/adsb-tui-macos-x64/adsb-tui-macos-x64.tar.gz \
-            > expected-artifacts.txt
-
-          find artifacts -type f | sort > actual-artifacts.txt
-          if ! diff -u expected-artifacts.txt actual-artifacts.txt; then
-            echo "::error::Release artifacts did not match the expected archive set"
-            exit 1
-          fi
+          cd artifacts
+          mapfile -t expected < <(printf '%s' "$ARCHIVES")
+          diff -u <(printf '%s\n' "${expected[@]}") <(find . -type f -printf '%P\n' | LC_ALL=C sort)
+          for archive in *.tar.gz; do
+            test "$(tar tzf "$archive")" = adsb-tui
+          done
+          test "$(unzip -Z1 adsb-tui-windows-x64.zip)" = adsb-tui.exe
+          sha256sum "${expected[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
 
       - name: Generate release notes
         if: steps.release-state.outputs.release_exists != 'true'
@@ -208,20 +241,27 @@ jobs:
         run: |
           set -euo pipefail
 
-          {
-            echo "## $TAG"
-            echo
-            awk -v version="$VERSION" '
-              $0 ~ "^## \\[" version "\\]( -|$)" { in_section = 1; next }
-              in_section && /^## \[/ { exit }
-              in_section { print }
-            ' CHANGELOG.md
-          } > release-notes.md
+          awk -v version="$VERSION" '
+            $1 == "##" && $2 == "[" version "]" { in_section = 1; next }
+            in_section && /^## \[/ { exit }
+            in_section { print }
+          ' CHANGELOG.md > release-notes.md
 
           if ! grep -q '[^[:space:]]' release-notes.md; then
             echo "::error::Generated release notes for $TAG are empty"
             exit 1
           fi
+
+          {
+            cat <<'INSTALL'
+          ### Installation
+          Download the archive for your platform and compare its SHA-256 digest with `SHA256SUMS`. Extract it and run `./adsb-tui` on Linux or macOS, or `.\adsb-tui.exe` in Windows PowerShell.
+          INSTALL
+            if previous="$(git describe --first-parent --tags --match 'v[0-9]*' --abbrev=0 "$GITHUB_SHA^" 2>/dev/null)"; then
+              echo
+              echo "[Full changelog](https://github.com/$GITHUB_REPOSITORY/compare/$previous...$TAG)"
+            fi
+          } >> release-notes.md
 
       - name: Create GitHub release
         if: steps.release-state.outputs.release_exists != 'true'
@@ -232,9 +272,7 @@ jobs:
           set -euo pipefail
 
           gh release create "$TAG" \
-            artifacts/adsb-tui-linux-x64/adsb-tui-linux-x64.tar.gz \
-            artifacts/adsb-tui-macos-arm64/adsb-tui-macos-arm64.tar.gz \
-            artifacts/adsb-tui-macos-x64/adsb-tui-macos-x64.tar.gz \
+            artifacts/*.tar.gz artifacts/*.zip artifacts/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "$TAG" \
