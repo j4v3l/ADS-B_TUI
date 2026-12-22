@@ -3672,9 +3672,10 @@ mod tests {
         };
         let mut app = make_app(false, false);
         let mut keyboard = crate::runtime::WindowsTextInput::default();
+        let now = std::time::Instant::now();
         let mut send = |app: &mut App, ch, kind| {
             let event = KeyEvent::new_with_kind(KeyCode::Char(ch), KeyModifiers::NONE, kind);
-            let key = keyboard.normalize(app, event);
+            let key = keyboard.normalize(app, event, now);
             assert!(!crate::runtime::handle_key(app, key, &[], &None, None));
         };
         send(&mut app, 'q', Release);
@@ -3695,6 +3696,26 @@ mod tests {
         send(&mut app, 'é', Release);
         send(&mut app, 'ß', Release);
         assert_eq!(app.config_edit, "éß");
+    }
+
+    #[test]
+    fn windows_alt_code_can_repeat_the_previous_character() {
+        use crossterm::event::{
+            KeyCode, KeyEvent,
+            KeyEventKind::{Press, Release},
+            KeyModifiers,
+        };
+        let mut app = make_app(false, false);
+        app.start_filter();
+        let mut keyboard = crate::runtime::WindowsTextInput::default();
+        let start = std::time::Instant::now();
+        // Ordinary 'a', immediate duplicate key-up, then Alt+0097.
+        for (kind, ms) in [(Press, 0), (Release, 40), (Release, 42), (Release, 650)] {
+            let event = KeyEvent::new_with_kind(KeyCode::Char('a'), KeyModifiers::NONE, kind);
+            let key = keyboard.normalize(&app, event, start + Duration::from_millis(ms));
+            assert!(!crate::runtime::handle_key(&mut app, key, &[], &None, None));
+            assert_eq!(app.filter_edit, if ms < 650 { "a" } else { "aa" });
+        }
     }
 
     #[test]
