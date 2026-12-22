@@ -52,6 +52,8 @@ pub fn run_app(
     feed_updates: Option<Sender<Vec<String>>>,
 ) -> Result<()> {
     let tick_rate = Duration::from_millis(50);
+    #[cfg(windows)]
+    let mut keyboard = WindowsTextInput::default();
     info!("runtime loop started");
     let mut last_draw: Option<SystemTime> = None;
     loop {
@@ -110,6 +112,8 @@ pub fn run_app(
         if event::poll(poll_timeout)? {
             match event::read()? {
                 Event::Key(key) => {
+                    #[cfg(windows)]
+                    let key = keyboard.normalize(&app, key);
                     if handle_key(&mut app, key, &indices, &feed_updates, lookup.as_ref()) {
                         return Ok(());
                     }
@@ -117,6 +121,8 @@ pub fn run_app(
                 Event::Mouse(mouse) => {
                     handle_mouse(&mut app, &indices, mouse);
                 }
+                #[cfg(windows)]
+                Event::FocusLost => keyboard = WindowsTextInput::default(),
                 _ => {}
             }
             dirty = true;
@@ -155,6 +161,55 @@ pub fn run_app(
     }
 }
 
+fn editing_text(app: &App) -> bool {
+    matches!(app.input_mode, InputMode::Filter | InputMode::Lookup)
+        || (app.input_mode == InputMode::Config && app.config_editing)
+}
+
+// Crossterm exposes a completed Windows Alt+numpad character as a release
+// without the virtual key code. Pair ordinary releases across mode changes.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub(crate) struct WindowsTextInput {
+    down: std::collections::HashSet<char>,
+    last_key_up: Option<char>,
+}
+
+#[cfg(any(windows, test))]
+impl WindowsTextInput {
+    pub(crate) fn normalize(&mut self, app: &App, key: KeyEvent) -> KeyEvent {
+        let KeyCode::Char(ch) = key.code else {
+            self.last_key_up = None;
+            return key;
+        };
+        let id = ch.to_ascii_lowercase();
+        match key.kind {
+            KeyEventKind::Press | KeyEventKind::Repeat => {
+                self.last_key_up = None;
+                self.down.insert(id);
+            }
+            KeyEventKind::Release if self.down.remove(&id) => self.last_key_up = Some(id),
+            // Releasing Shift before punctuation can change the reported character.
+            KeyEventKind::Release if self.down.len() == 1 => {
+                self.down.clear();
+                self.last_key_up = Some(id);
+            }
+            KeyEventKind::Release
+                if self.down.is_empty()
+                    && self.last_key_up != Some(id)
+                    && editing_text(app)
+                    && !ch.is_control()
+                    && !key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                self.last_key_up = None;
+                return KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+            }
+            KeyEventKind::Release => {}
+        }
+        key
+    }
+}
+
 /// Returns true when the user confirms quitting.
 pub(crate) fn handle_key(
     app: &mut App,
@@ -167,8 +222,6 @@ pub(crate) fn handle_key(
     match key.kind {
         KeyEventKind::Release => return false,
         KeyEventKind::Repeat => {
-            let editing = matches!(app.input_mode, InputMode::Filter | InputMode::Lookup)
-                || (app.input_mode == InputMode::Config && app.config_editing);
             let repeatable = match key.code {
                 KeyCode::Up
                 | KeyCode::Down
@@ -177,7 +230,9 @@ pub(crate) fn handle_key(
                 | KeyCode::PageUp
                 | KeyCode::PageDown
                 | KeyCode::Backspace => true,
-                KeyCode::Char(_) => editing && !key.modifiers.contains(KeyModifiers::CONTROL),
+                KeyCode::Char(_) => {
+                    editing_text(app) && !key.modifiers.contains(KeyModifiers::CONTROL)
+                }
                 _ => false,
             };
             if !repeatable {
