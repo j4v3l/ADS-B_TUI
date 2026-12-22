@@ -387,6 +387,8 @@ pub struct App {
     pub(crate) radar_renderer: RadarRenderer,
     pub(crate) radar_labels: bool,
     pub(crate) radar_blip: RadarBlip,
+    /// Remember the panel size so navigation can use the current zoom level.
+    pub(crate) radar_area: Rect,
     pub(crate) columns: Vec<ColumnConfig>,
     pub(crate) column_cursor: usize,
     pub(crate) smooth_mode: bool,
@@ -564,10 +566,11 @@ impl App {
             radar_center,
             demo_mode,
             radar_range_nm: radar_range_nm.max(1.0),
-            radar_aspect: radar_aspect.max(0.2),
+            radar_aspect: config::sanitize_radar_aspect(radar_aspect),
             radar_renderer,
             radar_labels,
             radar_blip,
+            radar_area: Rect::default(),
             columns: {
                 let mut cols = default_columns();
                 if let Some(flag_col) = cols.iter_mut().find(|c| c.id == ColumnId::Flag) {
@@ -743,10 +746,6 @@ impl App {
             "radar labels -> {}",
             if self.radar_labels { "on" } else { "off" }
         );
-    }
-
-    pub fn radar_center(&self) -> Option<RadarCenter> {
-        self.radar_center
     }
 
     pub fn zoom_radar(&mut self, factor: f64) -> Option<Vec<String>> {
@@ -1304,11 +1303,10 @@ impl App {
     }
 
     pub fn select_radar_direction(&mut self, indices: &[usize], direction: RadarDirection) -> bool {
-        let Some(center) = self.radar_navigation_center(indices) else {
+        let Some(center) = self.radar_center_for(indices) else {
             return false;
         };
-        let range_nm = self.radar_range_nm.max(1.0);
-        let candidates = self.radar_navigation_points(indices, center, range_nm);
+        let candidates = self.radar_navigation_points(indices, center);
         if candidates.is_empty() {
             return false;
         }
@@ -1418,7 +1416,7 @@ impl App {
         self.radar_center
     }
 
-    fn radar_navigation_center(&self, indices: &[usize]) -> Option<RadarCenter> {
+    pub(crate) fn radar_center_for(&self, indices: &[usize]) -> Option<RadarCenter> {
         self.radar_center
             .or_else(|| self.aircraft_centroid_for(indices))
     }
@@ -1456,8 +1454,8 @@ impl App {
         &self,
         indices: &[usize],
         center: RadarCenter,
-        range_nm: f64,
     ) -> Vec<RadarNavPoint> {
+        let geometry = crate::radar::RadarGeometry::for_area(self, self.radar_area);
         let mut points = Vec::new();
         for (row, idx) in indices.iter().enumerate() {
             let Some(ac) = self.data.aircraft.get(*idx) else {
@@ -1466,13 +1464,9 @@ impl App {
             let (Some(lat), Some(lon)) = (ac.lat, ac.lon) else {
                 continue;
             };
-            let dist = distance_nm(center.lat, center.lon, lat, lon);
-            if dist > range_nm {
+            let Some((x, y)) = geometry.project(center, lat, lon).position else {
                 continue;
-            }
-            let bearing = bearing_deg(center.lat, center.lon, lat, lon).to_radians();
-            let x = dist * bearing.sin();
-            let y = dist * bearing.cos();
+            };
             points.push(RadarNavPoint {
                 row,
                 x,
@@ -2864,23 +2858,6 @@ fn distance_mi(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let a = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
     let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
     r_mi * c
-}
-
-fn distance_nm(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
-    distance_mi(lat1, lon1, lat2, lon2) / 1.15078
-}
-
-fn bearing_deg(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
-    let lat1 = lat1.to_radians();
-    let lat2 = lat2.to_radians();
-    let dlon = (lon2 - lon1).to_radians();
-    let y = dlon.sin() * lat2.cos();
-    let x = lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * dlon.cos();
-    let mut deg = y.atan2(x).to_degrees();
-    if deg < 0.0 {
-        deg += 360.0;
-    }
-    deg
 }
 
 fn offset_center(center: RadarCenter, direction: RadarDirection, distance_nm: f64) -> RadarCenter {

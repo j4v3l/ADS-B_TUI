@@ -6,15 +6,18 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line as TextLine, Span};
 use ratatui::widgets::canvas::{Canvas, Circle, Line as CanvasLine, Points};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::app::{App, LayoutMode, RadarBlip, RadarRenderer};
+use crate::app::{App, LayoutMode, RadarBlip, RadarCenter, RadarRenderer};
 use crate::model::{seen_seconds, Aircraft};
 
 const SWEEP_PERIOD_MS: u64 = 4500;
 const MIN_RANGE_NM: f64 = 1.0;
-const MIN_ASPECT: f64 = 0.2;
+const RING_COUNT: u32 = 4;
+/// Assumed height-to-width ratio of a terminal cell.
+/// Braille dots are 2x4 per cell, which makes a single dot square at this ratio.
+const CELL_ASPECT: f64 = 2.0;
 const LABEL_MAX_LEN: usize = 6;
 
 #[derive(Clone, Copy)]
@@ -27,24 +30,92 @@ pub struct RadarTheme {
     pub panel_bg: Color,
 }
 
-#[derive(Clone, Copy)]
-pub struct RadarSettings {
-    pub range_nm: f64,
-    pub aspect: f64,
-    pub renderer: RadarRenderer,
-    pub blip: RadarBlip,
+/// The visible rectangle may extend past the outer range ring.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RadarGeometry {
+    range_nm: f64,
+    x_half: f64,
+    y_half: f64,
 }
 
-pub fn render(
-    f: &mut Frame,
-    area: Rect,
-    app: &App,
-    indices: &[usize],
-    theme: RadarTheme,
-    settings: RadarSettings,
-) {
+pub(crate) struct Projection {
+    distance: f64,
+    bearing: f64,
+    pub(crate) position: Option<(f64, f64)>,
+}
+
+impl RadarGeometry {
+    pub(crate) fn for_area(app: &App, area: Rect) -> Self {
+        Self::resolve(
+            app.radar_aspect,
+            app.radar_range_nm,
+            area.width.saturating_sub(2) as f64,
+            area.height.saturating_sub(2) as f64,
+        )
+    }
+
+    /// `inner_w` x `inner_h` is the drawable panel size in cells (borders excluded).
+    fn resolve(configured_aspect: f64, range_nm: f64, inner_w: f64, inner_h: f64) -> Self {
+        let range = range_nm.max(MIN_RANGE_NM);
+        let aspect = crate::config::sanitize_radar_aspect(configured_aspect);
+        if aspect > 0.0 {
+            // Manual override: keep the historical behaviour (X pinned to +/-range).
+            return Self {
+                range_nm: range,
+                x_half: range,
+                y_half: range * aspect,
+            };
+        }
+
+        // Auto: cells are CELL_ASPECT times taller than wide, and one unit spans
+        // inner_w cells horizontally versus inner_h cells vertically, so the
+        // isotropic aspect is CELL_ASPECT * inner_h / inner_w.
+        let aspect = if inner_w > 0.0 && inner_h > 0.0 {
+            CELL_ASPECT * inner_h / inner_w
+        } else {
+            1.0
+        };
+        Self {
+            range_nm: range,
+            x_half: (range / aspect).max(range),
+            y_half: (range * aspect).max(range),
+        }
+    }
+
+    /// Use one projection for blips, the target panel and arrow navigation.
+    pub(crate) fn project(&self, center: RadarCenter, lat: f64, lon: f64) -> Projection {
+        let distance = distance_nm(center.lat, center.lon, lat, lon);
+        let bearing = bearing_deg(center.lat, center.lon, lat, lon);
+        let (sin, cos) = bearing.to_radians().sin_cos();
+        let (x, y) = (distance * sin, distance * cos);
+        let visible = x.abs() <= self.x_half && y.abs() <= self.y_half;
+        Projection {
+            distance,
+            bearing,
+            position: visible.then_some((x, y)),
+        }
+    }
+
+    fn ring_radii(&self) -> impl Iterator<Item = f64> {
+        let range = self.range_nm;
+        (1..=RING_COUNT).map(move |i| range * f64::from(i) / f64::from(RING_COUNT))
+    }
+
+    /// Intersect the rotating ray with the first panel edge it meets.
+    fn sweep_end(&self, angle: f64) -> (f64, f64) {
+        let (dx, dy) = angle.sin_cos();
+        let scale = (dx.abs() / self.x_half).max(dy.abs() / self.y_half);
+        (
+            (dx / scale).clamp(-self.x_half, self.x_half),
+            (dy / scale).clamp(-self.y_half, self.y_half),
+        )
+    }
+}
+
+pub fn render(f: &mut Frame, area: Rect, app: &App, indices: &[usize], theme: RadarTheme) {
+    let geometry = RadarGeometry::for_area(app, area);
     let show_labels = app.radar_labels && matches!(app.layout_mode, LayoutMode::Radar);
-    let data = match collect_data(app, indices, settings.range_nm, show_labels) {
+    let data = match collect_data(app, indices, geometry, show_labels) {
         Some(data) => data,
         None => {
             render_empty(f, area, theme);
@@ -52,9 +123,9 @@ pub fn render(
         }
     };
 
-    let use_canvas = matches!(settings.renderer, RadarRenderer::Canvas);
+    let use_canvas = matches!(app.radar_renderer, RadarRenderer::Canvas);
     if use_canvas && area.width >= 8 && area.height >= 6 {
-        render_canvas(f, area, &data, theme, settings);
+        render_canvas(f, area, &data, theme, app.radar_blip);
     } else {
         render_ascii(f, area, &data, theme);
     }
@@ -90,7 +161,7 @@ struct RadarLabel {
 
 struct RadarData {
     points: Vec<RadarPoint>,
-    range_nm: f64,
+    geometry: RadarGeometry,
     selection: Option<RadarSelection>,
     labels: Vec<RadarLabel>,
 }
@@ -103,7 +174,7 @@ struct RadarSelection {
 fn collect_data(
     app: &App,
     indices: &[usize],
-    range_nm: f64,
+    geometry: RadarGeometry,
     collect_labels: bool,
 ) -> Option<RadarData> {
     struct RawPoint {
@@ -123,8 +194,6 @@ fn collect_data(
         .and_then(|row| indices.get(row))
         .copied();
 
-    let mut sum_lat = 0.0;
-    let mut sum_lon = 0.0;
     let mut current_points = 0usize;
     let mut raw_points: Vec<RawPoint> = Vec::new();
 
@@ -143,8 +212,6 @@ fn collect_data(
                 seen_secs: seen_seconds(ac),
                 label,
             });
-            sum_lat += lat;
-            sum_lon += lon;
             current_points += 1;
         }
         if let Some(trail) = app.trail_for(ac) {
@@ -167,26 +234,14 @@ fn collect_data(
         return None;
     }
 
-    let (center_lat, center_lon) = app
-        .radar_center()
-        .map(|center| (center.lat, center.lon))
-        .or_else(|| app.site().map(|site| (site.lat, site.lon)))
-        .unwrap_or((
-            sum_lat / current_points as f64,
-            sum_lon / current_points as f64,
-        ));
-
-    let range_nm = range_nm.max(MIN_RANGE_NM);
+    let center = app.radar_center_for(indices)?;
     let mut points = Vec::with_capacity(raw_points.len());
     let mut labels = Vec::new();
     for raw in raw_points {
-        let dist = distance_nm(center_lat, center_lon, raw.lat, raw.lon);
-        if dist > range_nm {
+        let projection = geometry.project(center, raw.lat, raw.lon);
+        let Some((x, y)) = projection.position else {
             continue;
-        }
-        let bearing = bearing_deg(center_lat, center_lon, raw.lat, raw.lon).to_radians();
-        let x = dist * bearing.sin();
-        let y = dist * bearing.cos();
+        };
         points.push(RadarPoint {
             x,
             y,
@@ -204,7 +259,7 @@ fn collect_data(
                     y,
                     text: info.text,
                     id: info.id,
-                    dist,
+                    dist: projection.distance,
                     fav: raw.fav,
                     fresh,
                     selected: raw.selected,
@@ -213,11 +268,11 @@ fn collect_data(
         }
     }
 
-    let selection = selected_aircraft(app, indices, center_lat, center_lon, range_nm);
+    let selection = selected_aircraft(app, indices, center, geometry);
 
     Some(RadarData {
         points,
-        range_nm,
+        geometry,
         selection,
         labels,
     })
@@ -238,21 +293,13 @@ fn render_empty(f: &mut Frame, area: Rect, theme: RadarTheme) {
     f.render_widget(paragraph, area);
 }
 
-fn render_canvas(
-    f: &mut Frame,
-    area: Rect,
-    data: &RadarData,
-    theme: RadarTheme,
-    settings: RadarSettings,
-) {
-    let range = data.range_nm.max(MIN_RANGE_NM);
-    let aspect = settings.aspect.max(MIN_ASPECT);
-    let y_bounds = [-range * aspect, range * aspect];
-    let x_bounds = [-range, range];
+fn render_canvas(f: &mut Frame, area: Rect, data: &RadarData, theme: RadarTheme, blip: RadarBlip) {
+    let geometry = data.geometry;
+    let range = geometry.range_nm;
+    let x_bounds = [-geometry.x_half, geometry.x_half];
+    let y_bounds = [-geometry.y_half, geometry.y_half];
 
-    let sweep_rad = sweep_angle(SWEEP_PERIOD_MS);
-    let sweep_x = range * sweep_rad.sin();
-    let sweep_y = range * sweep_rad.cos();
+    let (sweep_x, sweep_y) = geometry.sweep_end(sweep_angle(SWEEP_PERIOD_MS));
 
     let mut trail = Vec::new();
     let mut trail_fav = Vec::new();
@@ -283,7 +330,7 @@ fn render_canvas(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .title("RADAR");
+        .title(format!("RADAR · {range:.1} nm"));
     let canvas = Canvas::default()
         .block(block)
         .x_bounds(x_bounds)
@@ -291,8 +338,7 @@ fn render_canvas(
         .background_color(theme.panel_bg)
         .marker(Marker::Braille)
         .paint(|ctx| {
-            for i in 1..=4 {
-                let radius = range * (i as f64 / 4.0);
+            for radius in geometry.ring_radii() {
                 ctx.draw(&Circle {
                     x: 0.0,
                     y: 0.0,
@@ -301,17 +347,17 @@ fn render_canvas(
                 });
             }
             ctx.draw(&CanvasLine {
-                x1: -range,
+                x1: -geometry.x_half,
                 y1: 0.0,
-                x2: range,
+                x2: geometry.x_half,
                 y2: 0.0,
                 color: theme.dim,
             });
             ctx.draw(&CanvasLine {
                 x1: 0.0,
-                y1: -range,
+                y1: -geometry.y_half,
                 x2: 0.0,
-                y2: range,
+                y2: geometry.y_half,
                 color: theme.dim,
             });
             ctx.draw(&CanvasLine {
@@ -334,7 +380,7 @@ fn render_canvas(
                 });
             }
 
-            match settings.blip {
+            match blip {
                 RadarBlip::Dot => {
                     if !current.is_empty() {
                         ctx.draw(&Points {
@@ -373,7 +419,7 @@ fn render_canvas(
                         } else {
                             theme.dim
                         };
-                        let glyph = blip_glyph(settings.blip, point.track);
+                        let glyph = blip_glyph(blip, point.track);
                         ctx.print(
                             point.x,
                             point.y,
@@ -439,7 +485,7 @@ fn render_canvas(
                 if !point.current || !point.selected {
                     continue;
                 }
-                let glyph = selected_blip_glyph(settings.blip, point.track);
+                let glyph = selected_blip_glyph(blip, point.track);
                 ctx.print(
                     point.x,
                     point.y,
@@ -487,42 +533,31 @@ fn render_ascii(f: &mut Frame, area: Rect, data: &RadarData, theme: RadarTheme) 
         return;
     }
 
+    let geometry = data.geometry;
+    let span_x = width.saturating_sub(1) as f64;
+    let span_y = height.saturating_sub(1) as f64;
+
     let mut grid = vec![vec![('.', 0u8); width]; height];
-    let cx = width / 2;
-    let cy = height / 2;
+    let cell = |x: f64, y: f64| {
+        let col = (span_x * 0.5 + x * (span_x * 0.5 / geometry.x_half)).round() as usize;
+        let row = (span_y * 0.5 - y * (span_y * 0.5 / geometry.y_half)).round() as usize;
+        (col, row)
+    };
+    let (cx, cy) = cell(0.0, 0.0);
     set_grid(&mut grid, cx, cy, '+', 1);
 
-    let sweep_rad = sweep_angle(SWEEP_PERIOD_MS);
-    let max_r = (width.min(height) as f64 / 2.0).max(1.0) as usize;
-    for r in 0..=max_r {
-        let x = (cx as f64 + r as f64 * sweep_rad.sin()).round() as isize;
-        let y = (cy as f64 - r as f64 * sweep_rad.cos()).round() as isize;
-        let xi = x.clamp(0, width.saturating_sub(1) as isize) as usize;
-        let yi = y.clamp(0, height.saturating_sub(1) as isize) as usize;
-        set_grid(&mut grid, xi, yi, ':', 0);
+    let (sweep_x, sweep_y) = geometry.sweep_end(sweep_angle(SWEEP_PERIOD_MS));
+    let steps = width.max(height);
+    for step in 0..=steps {
+        let t = step as f64 / steps as f64;
+        let (x, y) = cell(t * sweep_x, t * sweep_y);
+        set_grid(&mut grid, x, y, ':', 0);
     }
 
     for point in &data.points {
-        let dx = point.x / data.range_nm;
-        let dy = point.y / data.range_nm;
-        let x = ((dx + 1.0) * 0.5 * (width.saturating_sub(1)) as f64) as isize;
-        let y = ((1.0 - (dy + 1.0) * 0.5) * (height.saturating_sub(1)) as f64) as isize;
-        let xi = x.clamp(0, width.saturating_sub(1) as isize) as usize;
-        let yi = y.clamp(0, height.saturating_sub(1) as isize) as usize;
+        let (x, y) = cell(point.x, point.y);
         let (ch, prio) = ascii_point_marker(point);
-        set_grid(&mut grid, xi, yi, ch, prio);
-    }
-
-    if let Some(selection) = &data.selection {
-        if let Some((x, y)) = selection.position {
-            let dx = x / data.range_nm;
-            let dy = y / data.range_nm;
-            let sx = ((dx + 1.0) * 0.5 * (width.saturating_sub(1)) as f64) as isize;
-            let sy = ((1.0 - (dy + 1.0) * 0.5) * (height.saturating_sub(1)) as f64) as isize;
-            let xi = sx.clamp(0, width.saturating_sub(1) as isize) as usize;
-            let yi = sy.clamp(0, height.saturating_sub(1) as isize) as usize;
-            set_grid(&mut grid, xi, yi, 'X', 5);
-        }
+        set_grid(&mut grid, x, y, ch, prio);
     }
 
     let mut lines = Vec::with_capacity(height);
@@ -537,7 +572,7 @@ fn render_ascii(f: &mut Frame, area: Rect, data: &RadarData, theme: RadarTheme) 
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .title("RADAR");
+        .title(format!("RADAR · {:.1} nm", geometry.range_nm));
     let paragraph = Paragraph::new(lines)
         .block(block)
         .style(Style::default().bg(theme.panel_bg));
@@ -591,6 +626,7 @@ fn render_selection_panel(
         .block(block)
         .style(Style::default().bg(theme.panel_bg))
         .wrap(Wrap { trim: true });
+    f.render_widget(Clear, panel);
     f.render_widget(paragraph, panel);
 }
 
@@ -736,9 +772,8 @@ fn truncate_text(value: &str, max_len: usize) -> String {
 fn selected_aircraft(
     app: &App,
     indices: &[usize],
-    center_lat: f64,
-    center_lon: f64,
-    range_nm: f64,
+    center: RadarCenter,
+    geometry: RadarGeometry,
 ) -> Option<RadarSelection> {
     let idx = app
         .table_state
@@ -758,17 +793,13 @@ fn selected_aircraft(
 
     let mut position = None;
     if let (Some(lat), Some(lon)) = (ac.lat, ac.lon) {
-        let dist = distance_nm(center_lat, center_lon, lat, lon);
-        let brg = bearing_deg(center_lat, center_lon, lat, lon);
-        let dist_text = format!("{dist:.1} nm");
-        let brg_text = format!("{brg:.0}°");
-        lines.push(format!("RNG/BRG  {dist_text} / {brg_text}"));
-        let bearing = brg.to_radians();
-        let x = dist * bearing.sin();
-        let y = dist * bearing.cos();
-        if dist <= range_nm {
-            position = Some((x, y));
-        } else {
+        let projection = geometry.project(center, lat, lon);
+        lines.push(format!(
+            "RNG/BRG  {:.1} nm / {:.0}°",
+            projection.distance, projection.bearing
+        ));
+        position = projection.position;
+        if position.is_none() {
             lines.push("RADAR    OUT OF RANGE".to_string());
         }
     } else {
@@ -934,7 +965,8 @@ mod tests {
         app.table_state.select(Some(1));
         let indices = vec![0, 1];
 
-        let data = collect_data(&app, &indices, 50.0, false).expect("radar data");
+        let geometry = RadarGeometry::resolve(app.radar_aspect, 50.0, 60.0, 20.0);
+        let data = collect_data(&app, &indices, geometry, false).expect("radar data");
         let selected: Vec<_> = data.points.iter().filter(|point| point.selected).collect();
 
         assert_eq!(selected.len(), 1);
@@ -951,7 +983,8 @@ mod tests {
         app.table_state.select(Some(0));
         let indices = vec![0];
 
-        let data = collect_data(&app, &indices, 5.0, true).expect("radar data");
+        let geometry = RadarGeometry::resolve(app.radar_aspect, 5.0, 60.0, 20.0);
+        let data = collect_data(&app, &indices, geometry, true).expect("radar data");
         let selection = data.selection.expect("selected aircraft");
 
         assert!(selection.position.is_none());
@@ -960,6 +993,37 @@ mod tests {
             .iter()
             .any(|line| line == "RADAR    OUT OF RANGE"));
         assert!(data.points.iter().all(|point| !point.selected));
+    }
+
+    #[test]
+    fn collect_data_uses_the_whole_window_not_just_the_range_circle() {
+        let mut app = make_app();
+        app.radar_center = Some(crate::app::RadarCenter { lat: 0.0, lon: 0.0 });
+        app.data.aircraft = vec![
+            positioned_aircraft("inside", 0.4, 0.0), // 24 nm north, inside the circle
+            positioned_aircraft("corner", 0.7, 0.7), // 59 nm diagonal, beyond range but on screen
+            positioned_aircraft("beyond", 1.0, 0.0), // 60 nm north, off the short axis
+        ];
+        let indices = vec![0, 1, 2];
+
+        // Wide panel: 60x20 cells => aspect 2/3 => X stretches to range/aspect,
+        // Y stays at range, and one nm is identical on both axes.
+        let geometry = RadarGeometry::resolve(0.0, 50.0, 60.0, 20.0);
+        assert!((geometry.x_half - 75.0).abs() < 1e-9);
+        assert_eq!(geometry.y_half, 50.0);
+
+        let data = collect_data(&app, &indices, geometry, false).expect("radar data");
+        let plotted: Vec<&RadarPoint> = data.points.iter().filter(|point| point.current).collect();
+
+        assert_eq!(plotted.len(), 2, "expected the inside and corner targets");
+        assert!(
+            plotted.iter().any(|point| point.x > 30.0 && point.y > 30.0),
+            "the target beyond the range circle must still be plotted"
+        );
+        assert!(
+            plotted.iter().all(|point| point.y <= geometry.y_half),
+            "nothing outside the window may be plotted"
+        );
     }
 
     #[test]
@@ -975,5 +1039,290 @@ mod tests {
         };
 
         assert_eq!(ascii_point_marker(&point), ('X', 5));
+    }
+
+    #[test]
+    fn auto_geometry_derives_aspect_from_panel_size() {
+        // Wide panel: Y is the binding axis, X shows extra room around the circle.
+        let wide = RadarGeometry::resolve(0.0, 200.0, 100.0, 20.0);
+        assert!((wide.y_half / wide.x_half - 0.4).abs() < 1e-9);
+        assert!((wide.y_half - 200.0).abs() < 1e-9);
+        assert!((wide.x_half - 500.0).abs() < 1e-6);
+
+        // Tall panel: X is the binding axis.
+        let tall = RadarGeometry::resolve(0.0, 200.0, 20.0, 100.0);
+        assert!((tall.y_half / tall.x_half - 10.0).abs() < 1e-9);
+        assert!((tall.x_half - 200.0).abs() < 1e-9);
+        assert!((tall.y_half - 2000.0).abs() < 1e-6);
+
+        // Balanced panel: one nm is one cell-pair on both axes.
+        let balanced = RadarGeometry::resolve(0.0, 200.0, 40.0, 20.0);
+        assert!((balanced.y_half / balanced.x_half - 1.0).abs() < 1e-9);
+        assert!((balanced.x_half - 200.0).abs() < 1e-9);
+        assert!((balanced.y_half - 200.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn auto_geometry_is_isotropic_and_keeps_the_range_circle_visible() {
+        for (inner_w, inner_h) in [
+            (100.0, 20.0),
+            (40.0, 20.0),
+            (20.0, 100.0),
+            (80.0, 45.0),
+            (7.0, 5.0),
+            (600.0, 12.0),
+            // Absurdly wide panel: the derived aspect is below any sane floor,
+            // and circles must stay round there too.
+            (1000.0, 4.0),
+        ] {
+            let range = 200.0;
+            let geo = RadarGeometry::resolve(0.0, range, inner_w, inner_h);
+
+            assert!(
+                geo.x_half >= range && geo.y_half >= range,
+                "range circle clipped for {inner_w}x{inner_h}: {geo:?}"
+            );
+            // One nm must cover the same physical distance on both axes:
+            // cells are CELL_ASPECT taller than wide.
+            let horizontal = geo.x_half / inner_w;
+            let vertical = geo.y_half / (CELL_ASPECT * inner_h);
+            assert!(
+                (horizontal - vertical).abs() <= 1e-9 * horizontal.max(vertical),
+                "not isotropic for {inner_w}x{inner_h}: {geo:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn manual_aspect_keeps_x_at_range_and_scales_y() {
+        let geo = RadarGeometry::resolve(1.5, 100.0, 100.0, 30.0);
+        assert_eq!(geo.y_half / geo.x_half, 1.5);
+        assert_eq!(geo.x_half, 100.0);
+        assert_eq!(geo.y_half, 150.0);
+    }
+
+    #[test]
+    fn manual_aspect_below_the_minimum_is_clamped() {
+        let geo = RadarGeometry::resolve(0.05, 100.0, 100.0, 30.0);
+        assert_eq!(geo.y_half / geo.x_half, crate::config::MIN_RADAR_ASPECT);
+        assert_eq!(geo.y_half, 100.0 * crate::config::MIN_RADAR_ASPECT);
+    }
+
+    #[test]
+    fn rings_hold_their_range_and_sweep_reaches_the_edge_after_resize() {
+        for (width, height) in [(120., 10.), (20., 80.), (40., 20.), (0., 0.)] {
+            let geometry = RadarGeometry::resolve(0.0, 100.0, width, height);
+            assert_eq!(
+                geometry.ring_radii().collect::<Vec<_>>(),
+                [25., 50., 75., 100.]
+            );
+            for degree in 0..360 {
+                let (x, y) = geometry.sweep_end(f64::from(degree).to_radians());
+                assert!(x.abs() <= geometry.x_half && y.abs() <= geometry.y_half);
+                assert!(
+                    (x.abs() - geometry.x_half).abs() < 1e-9
+                        || (y.abs() - geometry.y_half).abs() < 1e-9
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ascii_and_navigation_follow_the_same_window_after_resize_and_zoom() {
+        use crate::app::RadarDirection;
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let mut app = make_app();
+        app.radar_center = Some(RadarCenter { lat: 0.0, lon: 0.0 });
+        app.radar_renderer = RadarRenderer::Ascii;
+        app.radar_aspect = 0.0;
+        app.data.aircraft = vec![
+            positioned_aircraft("center", 0.0, 0.0),
+            positioned_aircraft("east", 0.0, 1.0),
+            positioned_aircraft("offscreen", 0.0, 2.0),
+        ];
+        let indices = [0, 1, 2];
+        let mut terminal = Terminal::new(TestBackend::new(62, 28)).unwrap();
+        let draw = |app: &mut App, terminal: &mut Terminal<TestBackend>| {
+            terminal
+                .draw(|frame| crate::ui::ui(frame, app, &indices))
+                .unwrap();
+        };
+        app.table_state.select(Some(0));
+        draw(&mut app, &mut terminal);
+        // 60 x 20 drawable cells at 50 nm range span 75 nm on each side.
+        let east_cell = (app.radar_area.x + 54, app.radar_area.y + 11);
+        assert_eq!(terminal.backend().buffer()[east_cell].symbol(), "*");
+        assert!(app.select_radar_direction(&indices, RadarDirection::East));
+        assert_eq!(app.table_state.selected(), Some(1));
+        assert!(!app.select_radar_direction(&indices, RadarDirection::East));
+        draw(&mut app, &mut terminal);
+        assert_eq!(terminal.backend().buffer()[east_cell].symbol(), "X");
+
+        terminal.backend_mut().resize(42, 28);
+        app.table_state.select(Some(0));
+        draw(&mut app, &mut terminal);
+        assert!(!app.select_radar_direction(&indices, RadarDirection::East));
+        app.zoom_radar(1.25);
+        assert!(app.select_radar_direction(&indices, RadarDirection::East));
+        assert_eq!(app.table_state.selected(), Some(1));
+    }
+
+    /// Decodes the braille dots painted with `color` into (column, row) dot
+    /// coordinates. One cell holds 2 dots horizontally and 4 vertically.
+    fn painted_dots(buffer: &ratatui::buffer::Buffer, color: Color) -> Vec<(usize, usize)> {
+        let mut dots = Vec::new();
+        let width = buffer.area.width as usize;
+        for (index, cell) in buffer.content().iter().enumerate() {
+            if cell.fg != color {
+                continue;
+            }
+            let Some(bits) = cell
+                .symbol()
+                .chars()
+                .next()
+                .and_then(|ch| (ch as u32).checked_sub(0x2800))
+                .filter(|bits| *bits <= 0xFF)
+            else {
+                continue;
+            };
+            let col = index % width;
+            let row = index / width;
+            // Braille dot bit layout: 0-2 left column top to bottom,
+            // 3-5 right column top to bottom, 6-7 bottom row.
+            const OFFSETS: [(usize, usize); 8] = [
+                (0, 0),
+                (0, 1),
+                (0, 2),
+                (1, 0),
+                (1, 1),
+                (1, 2),
+                (0, 3),
+                (1, 3),
+            ];
+            for (bit, (dx, dy)) in OFFSETS.iter().enumerate() {
+                if bits & (1 << bit) != 0 {
+                    dots.push((col * 2 + dx, row * 4 + dy));
+                }
+            }
+        }
+        dots
+    }
+
+    #[test]
+    fn canvas_uses_the_whole_window_and_draws_round_rings() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        // 62x22 outer => 60x20 drawable cells => 120x80 braille dots. With the old
+        // fixed aspect of 1.0 this panel squashed everything vertically; the auto
+        // aspect must keep one nm identical on both axes.
+        let width = 62u16;
+        let height = 22u16;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+
+        let mut app = make_app();
+        app.radar_center = Some(crate::app::RadarCenter { lat: 0.0, lon: 0.0 });
+        app.radar_labels = false;
+        app.radar_aspect = 0.0; // auto
+        app.table_state.select(None); // no TARGET panel overlaying the rings
+                                      // Keep blips out of the ring check.
+        app.data.aircraft = vec![positioned_aircraft("centre", 0.0, 0.0)];
+        let indices = vec![0];
+
+        let dim = Color::Gray;
+        let theme = RadarTheme {
+            accent: Color::Cyan,
+            dim,
+            fav: Color::Yellow,
+            warn: dim, // The sweep can overlap the axes on any frame.
+            highlight: Color::White,
+            panel_bg: Color::Black,
+        };
+        let area = ratatui::layout::Rect::new(0, 0, width, height);
+
+        terminal
+            .draw(|frame| render(frame, area, &app, &indices, theme))
+            .expect("draw");
+
+        let inner_w = width.saturating_sub(2) as usize;
+        let inner_h = height.saturating_sub(2) as usize;
+        let dots_w = inner_w * 2;
+        let dots_h = inner_h * 4;
+        let cx = dots_w / 2;
+        let cy = dots_h / 2;
+        let geometry = RadarGeometry::resolve(
+            app.radar_aspect,
+            app.radar_range_nm,
+            inner_w as f64,
+            inner_h as f64,
+        );
+
+        let buffer = terminal.backend().buffer();
+        let painted = painted_dots(buffer, dim);
+        assert!(
+            !painted.is_empty(),
+            "expected the range rings/crosshair to be drawn"
+        );
+        // The block border is one cell: two dots wide and four dots tall, so shift
+        // the painted dots into panel-local coordinates before measuring them.
+        let dots: Vec<(usize, usize)> = painted
+            .iter()
+            .map(|(x, y)| (x.saturating_sub(2), y.saturating_sub(4)))
+            .collect();
+
+        let min_x = dots.iter().map(|(x, _)| *x).min().expect("min x");
+        let max_x = dots.iter().map(|(x, _)| *x).max().expect("max x");
+        let min_y = dots.iter().map(|(_, y)| *y).min().expect("min y");
+        let max_y = dots.iter().map(|(_, y)| *y).max().expect("max y");
+
+        // The whole rectangle is used: the painted extent reaches all four borders
+        // instead of stopping at the range circle inscribed in the panel.
+        assert_eq!(
+            (min_x, max_x, min_y, max_y),
+            (0, dots_w - 1, 0, dots_h - 1),
+            "the radar does not paint the full {dots_w}x{dots_h} dot window"
+        );
+
+        // Every ring that fits inside the window must be a perfect circle: one nm
+        // covers the same number of dots on both axes. Rings are isolated by their
+        // radius so the crosshair (same colour) cannot distort the measurement.
+        let centre_x = (dots_w - 1) as f64 / 2.0;
+        let centre_y = (dots_h - 1) as f64 / 2.0;
+        let dots_per_nm = (dots_w - 1) as f64 / (2.0 * geometry.x_half);
+        let short_half = geometry.x_half.min(geometry.y_half);
+        let mut measured = 0usize;
+        for radius_nm in geometry.ring_radii() {
+            if radius_nm > short_half {
+                continue; // cropped on the short axis: no bbox to measure
+            }
+            let expected = radius_nm * dots_per_nm;
+            let ring: Vec<(usize, usize)> = dots
+                .iter()
+                .copied()
+                .filter(|(x, y)| *x != cx && *y != cy) // crosshair + centre blip
+                .filter(|(x, y)| {
+                    let dx = *x as f64 - centre_x;
+                    let dy = *y as f64 - centre_y;
+                    ((dx * dx + dy * dy).sqrt() - expected).abs() <= 2.0
+                })
+                .collect();
+            assert!(
+                ring.len() >= 24,
+                "ring at {radius_nm} nm (expected {expected:.1} dots) is barely painted: {} dots",
+                ring.len()
+            );
+            let ring_w = ring.iter().map(|(x, _)| *x).max().unwrap()
+                - ring.iter().map(|(x, _)| *x).min().unwrap();
+            let ring_h = ring.iter().map(|(_, y)| *y).max().unwrap()
+                - ring.iter().map(|(_, y)| *y).min().unwrap();
+            assert!(
+                (ring_w as i64 - ring_h as i64).abs() <= 3,
+                "ring at {radius_nm} nm is not round: {ring_w}x{ring_h} dots \
+                 (expected about {expected:.1} dots of radius)"
+            );
+            measured += 1;
+        }
+        assert_eq!(measured, 4);
     }
 }
