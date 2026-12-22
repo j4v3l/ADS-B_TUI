@@ -1,13 +1,13 @@
 [package]
 name = "adsb-tui"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 authors = ["ADS-B TUI Contributors"]
 description = "A modern terminal user interface for tracking aircraft using ADS-B data"
 license = "ADS-B-TUI-Non-Commercial"
 readme = "README.md"
-homepage = "https://github.com/j4v3l/adsb-tui"
-repository = "https://github.com/j4v3l/adsb-tui"
+homepage = "https://github.com/j4v3l/ADS-B_TUI#readme"
+repository = "https://github.com/j4v3l/ADS-B_TUI"
 keywords = ["ads-b", "aviation", "terminal", "tui", "aircraft", "tracking"]
 categories = ["command-line-utilities", "visualization"]
 exclude = ["assets/", "docs/"]
