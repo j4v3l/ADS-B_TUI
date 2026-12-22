@@ -35,12 +35,15 @@ Thank you for your interest in contributing to ADS-B TUI! This document provides
 
 ### 2. Create a Branch
 
+Start from the latest upstream `dev`. If you cloned your fork, add the upstream remote once.
+
 ```bash
-# Create and switch to a new branch
-git checkout -b feature/your-feature-name
-# or
-git checkout -b fix/issue-number-description
+git remote add upstream https://github.com/j4v3l/ADS-B_TUI.git
+git fetch upstream
+git switch -c feature/your-feature-name upstream/dev
 ```
+
+Use [signed commits](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits) that GitHub can verify. Push follow-up commits to address review feedback. The upstream repository blocks force pushes on all branches and protects tags against changes and deletion.
 
 ### 3. Make Changes
 
@@ -65,9 +68,15 @@ cargo run
 ### 5. Submit a Pull Request
 
 - Push your branch to your fork
-- Create a Pull Request from your branch to the main repository
+- Open a pull request against `j4v3l/ADS-B_TUI:dev`.
 - Fill out the PR template with details about your changes
 - Link to any related issues
+
+### 6. Review and release
+
+Both `dev` and `main` require pull requests, verified commits, resolved review conversations and successful CI. The checks cover Linux, macOS and Windows tests, a dependency audit and four release builds.
+
+Maintainers prepare the version, lockfile and dated changelog on `dev`, then merge a release PR from `dev` into `main` using a merge commit. Keep both branches. After the checks on `main` pass, CI publishes the version tag, release notes, archives and `SHA256SUMS`. Verify the tag and downloads before announcing the release. Corrections ship under a new version.
 
 ## 📝 Code Guidelines
 

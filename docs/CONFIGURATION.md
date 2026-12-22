@@ -11,7 +11,12 @@ ADS-B TUI looks for configuration in the following locations (in order of priori
 3. Existing `adsb-tui.toml` in the current working directory, for compatibility with older installs
 4. `$XDG_CONFIG_HOME/ads-b-tui/adsb-tui.toml`
 5. `$HOME/.config/ads-b-tui/adsb-tui.toml` when `XDG_CONFIG_HOME` is unset
-6. Default values (built into the application)
+6. `./.config/ads-b-tui/adsb-tui.toml` when neither environment variable is set, which can happen on Windows
+7. Default values (built into the application)
+
+### Editing in the terminal
+
+Press `C` to open the editor. Use the arrow keys to select a field and Enter to edit it. Ctrl+U clears the current value. Enter applies your changes and Esc cancels the edit. Press Ctrl+S to save while editing, or `w` or `S` from the settings list. Closing the list with Esc also saves pending changes. Restart the application to apply the saved configuration.
 
 ## Basic Configuration
 

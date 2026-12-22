@@ -50,29 +50,35 @@ A modern, fast, and user-friendly terminal interface for tracking aircraft using
 
 #### Option 1: Download Pre-built Binary
 
-Download the latest release for your platform from the [Releases](https://github.com/j4v3l/ADS-B_TUI/releases) page.
+Choose your archive from the [latest release](https://github.com/j4v3l/ADS-B_TUI/releases/latest). Download `SHA256SUMS` alongside it and compare the checksum before extracting.
+
+| Platform | Archive | Launch after extracting |
+| --- | --- | --- |
+| Windows x64 | `adsb-tui-windows-x64.zip` | `.\adsb-tui.exe` in PowerShell |
+| Linux x64 | `adsb-tui-linux-x64.tar.gz` | `./adsb-tui` |
+| macOS Apple Silicon | `adsb-tui-macos-arm64.tar.gz` | `./adsb-tui` |
+| macOS Intel | `adsb-tui-macos-x64.tar.gz` | `./adsb-tui` |
+
+On Windows, run `Get-FileHash .\adsb-tui-windows-x64.zip -Algorithm SHA256`. On Linux or macOS, use `shasum -a 256 adsb-tui-*.tar.gz`.
 
 #### Option 2: Build from Source
 
 ```bash
 # Clone the repository
 git clone https://github.com/j4v3l/ADS-B_TUI.git
-cd adsb-tui
+cd ADS-B_TUI
 
 # Build in release mode
-cargo build --release
+cargo build --release --locked
 
 # The binary will be in target/release/adsb-tui
 ```
 
 ### Basic Usage
 
-1. **Set up your data source**: Create `adsb-tui.toml` in your config directory and point it to your ADS-B data URL
-2. **Run the application**:
-
-   ```bash
-   ./adsb-tui
-   ```
+1. Launch the binary from a terminal and press `C` to open the configuration editor.
+2. Select `url`, press Enter, then Ctrl+U to clear the old value. Type your receiver's aircraft JSON URL.
+3. Press Enter to apply the edit, then `w` to save. Restart the app to use the new settings.
 
 ## 📖 Configuration
 
@@ -241,7 +247,7 @@ Logs include timestamps, log levels, and structured information about:
 
 ### Development Prerequisites
 
-- Rust 1.70+ (install via [rustup](https://rustup.rs/))
+- Stable Rust (install via [rustup](https://rustup.rs/))
 - Git
 
 ### Setup
@@ -249,7 +255,8 @@ Logs include timestamps, log levels, and structured information about:
 ```bash
 # Clone the repository
 git clone https://github.com/j4v3l/ADS-B_TUI.git
-cd adsb-tui
+cd ADS-B_TUI
+git switch dev
 
 # Install development dependencies
 cargo install cargo-watch cargo-edit cargo-audit
@@ -329,12 +336,12 @@ We welcome contributions! Please see our [Contributing Guide](CONTRIBUTING.md) f
 ### Quick Start for Contributors
 
 1. Fork the repository
-2. Create a feature branch: `git checkout -b feature/your-feature`
+2. Create a feature branch from `dev` and sign your commits.
 3. Make your changes
 4. Add tests for new functionality
 5. Run the test suite: `cargo test`
 6. Format your code: `cargo fmt`
-7. Submit a pull request
+7. Submit a pull request targeting `dev`.
 
 ## 🔒 Security
 
@@ -348,6 +355,8 @@ This project is licensed under the ADS-B TUI Non-Commercial License - see the [L
 
 ## 🙏 Acknowledgments
 
+- [Willy Le Roy (@WLR86)](https://github.com/WLR86) contributed automatic radar scaling and full-panel rendering in [#27](https://github.com/j4v3l/ADS-B_TUI/pull/27).
+- [@gsmitheidw](https://github.com/gsmitheidw) reported the Windows configuration issue in [#26](https://github.com/j4v3l/ADS-B_TUI/issues/26).
 - [Ratatui](https://github.com/ratatui-org/ratatui) - Terminal UI framework
 - [ADS-B Community](https://www.ads-b.com/) - For the amazing aviation data
 - [Rust Community](https://www.rust-lang.org/) - For the excellent programming language

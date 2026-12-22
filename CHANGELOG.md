@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
+### Added
+- Download a Windows x64 ZIP alongside the Linux x64 and macOS Intel and Apple Silicon archives. All four downloads have SHA-256 checksums in `SHA256SUMS`.
+- The radar title shows the current range in nautical miles. Canvas rings mark 25%, 50%, 75% and 100% of that range, even after resizing.
+
+### Changed
+- Radar scaling now follows the terminal size by default. Existing positive `radar_aspect` values keep their manual scale. Set `radar_aspect = 0` or remove the setting to enable automatic scaling.
+- Both canvas and ASCII radar use the full panel. When the feed supplies aircraft beyond the outer ring, you can see and select them with the arrow keys. Resizing leaves the requested feed radius unchanged. Thanks to [@WLR86](https://github.com/WLR86) for [#27](https://github.com/j4v3l/ADS-B_TUI/pull/27), integrated in [#29](https://github.com/j4v3l/ADS-B_TUI/pull/29).
+
+### Fixed
+- Releasing Enter on Windows no longer exits a configuration field immediately. You can type `w` and `S` inside URLs and other fields. Press Ctrl+S to save while editing. Thanks to [@gsmitheidw](https://github.com/gsmitheidw) for reporting [#26](https://github.com/j4v3l/ADS-B_TUI/issues/26).
+- Radar navigation and target details now share the same visibility calculations as the renderer. The target panel clears underlying blips and trails.
+
+### Security
+- Updated dependencies to resolve 19 RustSec vulnerability findings. The audit still flags [chrono as unmaintained](https://rustsec.org/advisories/RUSTSEC-2026-0543.html).
+
 ## [0.2.1] - 2026-06-16
 
 ### Fixed
