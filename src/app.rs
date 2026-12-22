@@ -3133,8 +3133,8 @@ fn load_config_items(path: &PathBuf) -> Vec<ConfigItem> {
             let value = toml_value_to_string(value).unwrap_or_else(|| value.to_string());
             if let Some(idx) = index.get(key) {
                 if let Some(item) = items.get_mut(*idx) {
+                    // A whole-number TOML value can belong to a fractional setting.
                     item.value = value;
-                    item.kind = kind;
                 }
             } else {
                 extras.push(ConfigItem {
@@ -3638,6 +3638,63 @@ mod tests {
         assert_eq!(app.config_items[item(&app, "url")].value, url);
         assert_eq!(app.config_items[item(&app, "refresh_secs")].value, "3");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn config_can_change_integer_auto_aspect_to_fractional_manual_scale() {
+        let path = write_temp_config("radar_aspect = 0\n");
+        let mut app = make_app(false, false);
+        app.config_path = path.clone();
+        app.open_config();
+        app.config_cursor = app
+            .config_items
+            .iter()
+            .position(|i| i.key == "radar_aspect")
+            .unwrap();
+        app.start_config_edit();
+        assert_eq!(app.config_edit, "0");
+        app.config_edit = "1.5".to_string();
+        assert!(app.save_config());
+        let saved = std::fs::read_to_string(&path)
+            .unwrap()
+            .parse::<toml::Table>()
+            .unwrap();
+        assert_eq!(saved["radar_aspect"].as_float(), Some(1.5));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn windows_alt_codes_insert_text_without_replaying_shortcuts_or_releases() {
+        use crossterm::event::{
+            KeyCode, KeyEvent,
+            KeyEventKind::{Press, Release},
+            KeyModifiers,
+        };
+        let mut app = make_app(false, false);
+        let mut keyboard = crate::runtime::WindowsTextInput::default();
+        let mut send = |app: &mut App, ch, kind| {
+            let event = KeyEvent::new_with_kind(KeyCode::Char(ch), KeyModifiers::NONE, kind);
+            let key = keyboard.normalize(app, event);
+            assert!(!crate::runtime::handle_key(app, key, &[], &None, None));
+        };
+        send(&mut app, 'q', Release);
+        assert_eq!(app.input_mode, InputMode::Normal);
+        send(&mut app, '/', Press);
+        send(&mut app, '/', Release);
+        send(&mut app, 'A', Press);
+        send(&mut app, 'a', Release);
+        send(&mut app, 'a', Release);
+        send(&mut app, 'é', Release);
+        assert_eq!(app.filter_edit, "Aé");
+        app.open_lookup();
+        send(&mut app, 'é', Release);
+        assert_eq!(app.lookup_input, "é");
+        app.input_mode = InputMode::Config;
+        app.config_editing = true;
+        send(&mut app, 'é', Press);
+        send(&mut app, 'é', Release);
+        send(&mut app, 'ß', Release);
+        assert_eq!(app.config_edit, "éß");
     }
 
     #[test]

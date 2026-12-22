@@ -128,6 +128,12 @@ jobs:
     name: Publish GitHub Release
     needs: [test, security-audit, build-release]
     runs-on: ubuntu-latest
+    env:
+      ARCHIVES: |
+        adsb-tui-linux-x64.tar.gz
+        adsb-tui-macos-arm64.tar.gz
+        adsb-tui-macos-x64.tar.gz
+        adsb-tui-windows-x64.zip
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
@@ -177,11 +183,25 @@ jobs:
             exit 1
           fi
 
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          tag_commit="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" || true)"
+          if release="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets)"; then
+            # Later main commits can still carry the last published version.
+            if ! git rev-list --first-parent "$GITHUB_SHA" | grep -Fx "$tag_commit" >/dev/null ||
+               ! git show "$tag_commit:Cargo.toml" | grep -Fx "version = \"$VERSION\"" >/dev/null; then
+              echo "::error::Tag $TAG does not identify a main commit for version $VERSION"
+              exit 1
+            fi
+            if ! jq -e --arg archives "$ARCHIVES" '
+              (($archives | split("\n") | map(select(length > 0))) + ["SHA256SUMS"]) as $required |
+              [.assets[] | select(.state == "uploaded" and .size > 0) | .name] as $uploaded |
+              (.isDraft == false and .isPrerelease == false and ($required - $uploaded == []))
+            ' <<<"$release" >/dev/null; then
+              echo "::error::Release $TAG is incomplete. Check its publication status, archives and SHA256SUMS before retrying."
+              exit 1
+            fi
             echo "release_exists=true" >> "$GITHUB_OUTPUT"
-            echo "Release $TAG already exists; skipping publish."
+            echo "Release $TAG is already published with all required assets."
           else
-            tag_commit="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}" || true)"
             if [ -n "$tag_commit" ] && [ "$tag_commit" != "$GITHUB_SHA" ]; then
               echo "::error::Tag $TAG points at $tag_commit, not this main commit $GITHUB_SHA"
               exit 1
@@ -204,12 +224,7 @@ jobs:
           set -euo pipefail
 
           cd artifacts
-          expected=(
-            adsb-tui-linux-x64.tar.gz
-            adsb-tui-macos-arm64.tar.gz
-            adsb-tui-macos-x64.tar.gz
-            adsb-tui-windows-x64.zip
-          )
+          mapfile -t expected < <(printf '%s' "$ARCHIVES")
           diff -u <(printf '%s\n' "${expected[@]}") <(find . -type f -printf '%P\n' | LC_ALL=C sort)
           for archive in *.tar.gz; do
             test "$(tar tzf "$archive")" = adsb-tui
